@@ -1,6 +1,6 @@
 import { wasmModule } from './util.ts';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { errorText } from './host.ts';
 import type { WorkspaceProbe } from './host.ts';
 
@@ -59,22 +59,28 @@ interface WorkspaceConfigResult {
   dataFile: string | undefined;
 }
 
-/** 工作区配置可省略；其中的相对路径以工作区为基准。 */
+/** 使用最近的 dari.json，并以该文件所在目录解析相对路径。 */
 export function loadWorkspaceConfig(root: string): WorkspaceConfigResult {
-  const file = join(root, 'dari.json');
-  let declaration: DataSeerDeclaration = {};
-  try {
-    declaration = JSON.parse(readFileSync(file, 'utf8')) as DataSeerDeclaration;
-    if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration)) throw new Error('配置必须为对象');
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') {
-      throw new Error(` 无法读取工作区配置 ${file}（${errorText(cause)}）。请修正该配置。`);
+  let directory = resolve(root);
+  for (;;) {
+    const file = join(directory, 'dari.json');
+    try {
+      const declaration = JSON.parse(readFileSync(file, 'utf8')) as DataSeerDeclaration;
+      if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration)) {
+        throw new Error('配置必须为对象');
+      }
+      const resolvePath = (value: unknown) =>
+        typeof value === 'string' && value.length > 0 ? resolve(directory, value) : undefined;
+      return {root, file, declaration, model: resolvePath(declaration.model), dataFile: resolvePath(declaration.dataFile)};
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new Error(` 无法读取工作区配置 ${file}（${errorText(cause)}）。请修正该配置。`);
+      }
     }
+    const parent = dirname(directory);
+    if (parent === directory) return {root, file: join(root, 'dari.json'), declaration: {}, model: undefined, dataFile: undefined};
+    directory = parent;
   }
-  const resolve = (value: unknown): string | undefined => (typeof value === 'string' && value.length > 0
-    ? (value.startsWith('/') ? value : join(root, value))
-    : undefined);
-  return { root, file, declaration, model: resolve(declaration.model), dataFile: resolve(declaration.dataFile) };
 }
 
 /** 会话 → 工作区目录。工作区是**会话属性**（会话头里的 cwd），不是进程属性；
