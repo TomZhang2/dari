@@ -23,14 +23,14 @@ scoped.searchParams.set('options', '-c search_path=' + schema);
 const directory = mkdtempSync(join(tmpdir(), 'dari-postgres-'));
 const database = join(directory, 'fixture.sqlite');
 const local = new DatabaseSync(':memory:');
-const seed = `CREATE TABLE "EntNetworkElement" (name text, "ipAddress" text);
-INSERT INTO "EntNetworkElement" VALUES ('Alpha', '10.4.2.3'), ('Beta', '10.40.2.3'), ('Beta', '10.4.2.4');
+const seed = `CREATE TABLE "EntNetworkElementView" (name text, "ipAddress" text);
+INSERT INTO "EntNetworkElementView" VALUES ('Alpha', '10.4.2.3'), ('Beta', '10.40.2.3'), ('Beta', '10.4.2.4');
 CREATE TABLE "NetworkDeviceKPI" ("resId" bigint, "tenantId" bigint, ts TIME_TYPE,
-    "cpuUsage" double precision, "cpuUsageEffcnt" bigint);
+    "cpuUsage" double precision);
 INSERT INTO "NetworkDeviceKPI" VALUES
-    (1, 1, '2026-02-01T01:00:00Z', 20, 1),
-    (1, 1, '2026-02-02T01:00:00Z', 40, 1),
-    (2, 1, '2026-02-02T01:00:00Z', 60, 1);`;
+    (1, 1, '2026-02-01T01:00:00Z', 20),
+    (1, 1, '2026-02-02T01:00:00Z', 40),
+    (2, 1, '2026-02-02T01:00:00Z', 60);`;
 
 function source(filter = '', terminal = 'take(4)') {
     return `data rows = query_remote! {
