@@ -61,3 +61,5 @@ LSP 对 `tree!` 的组件名和属性名提供悬停说明，包含用途、类�
 使用支持 PostgreSQL 方言的本体模型。可信集成可传入 `{model, postgresEnv: "DARI_POSTGRES_URL"}`，连接串从指定环境变量读取。DSH 部署 profile 在插件配置的 `dari.postgresEnv` 中指定同一个环境变量。CLI 和 LSP 可通过 `--options` 传入该配置。SQLite 远端使用 `database`，两种连接配置互斥。
 
 `take` 的取数和精确计数共享一个只读 PostgreSQL 快照。本地 `query!` 使用独立的内存 SQLite。可将 `DARI_TEST_POSTGRES` 指向独立的空 PostgreSQL 数据库，运行 `node tests/postgres-integration.ts /path/to/ic.wasm`，用小型夹具和 SQLite 对照执行。
+
+DSH 为每个模型实例顺序处理校验和计划生成。提交按工作区与会话顺序执行，取数和后处理由空闲的执行线程接手。SQLite 来源连接以只读方式打开。插件配置 `dari.maxConcurrentExecutions` 控制同时执行的提交数，取值为 1 至 100。SQLite 默认使用最多 4 个执行线程，并受可用 CPU 数限制。PostgreSQL 默认使用 8 个执行线程，每个活跃提交最多占用一个数据库连接。配置上限时应计入数据源的连接配额和本机资源。

@@ -29,7 +29,8 @@ export class PluginWorker {
             clearTimeout(this.timer);
             this.active = undefined;
             if (task.abort) task.signal?.removeEventListener('abort',task.abort);
-            if (error !== undefined) task.reject(Error(error));
+            if (task.signal?.aborted) task.reject(Error('DARI worker request cancelled'));
+            else if (error !== undefined) task.reject(Error(error));
             else task.resolve(result);
             this.dispatch();
         });
@@ -46,9 +47,10 @@ export class PluginWorker {
             const task: Task = {request, resolve, reject, signal};
             task.abort = () => {
                 const index = this.waiting.indexOf(task);
-                if (index >= 0) this.waiting.splice(index, 1);
-                const error = Error('DARI worker request cancelled');
-                reject(error);
+                if (index >= 0) {
+                    this.waiting.splice(index, 1);
+                    reject(Error('DARI worker request cancelled'));
+                }
             };
             signal?.addEventListener('abort', task.abort, {once: true});
             this.waiting.push(task);
