@@ -1,0 +1,10 @@
+{
+  "name": "@local/dsh-plugin-exam",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {".": "./lib/index.mjs", "./package.json": "./package.json"},
+  "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+  "scripts": {"build": "tsdown", "typecheck": "tsc --noEmit"},
+  "devDependencies": {"@types/node": "catalog:", "tsdown": "catalog:", "typescript": "catalog:"}
+}

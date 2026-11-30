@@ -1,0 +1,4 @@
+- insert:
+    - id: exam-coordinator
+      name: "@local/dsh-plugin-exam"
+      config: {}

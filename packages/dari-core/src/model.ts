@@ -83,7 +83,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         for(const s of intent.steps){if(s.kind==='filter')scan(s.predicate);if(s.kind==='project')scan(s.value);if(s.kind==='order_by')s.terms.forEach(t=>scan(t.value));}
     }
     scanIntent(intent);
-    function encode(intent:IntentType){
+    function encode(intent:IntentType):object{
         function expression(e:QueryExprType):unknown{return mark(expressionValue(e) as object,e);}
         function expressionValue(e:QueryExprType):unknown{
             switch(e.kind){

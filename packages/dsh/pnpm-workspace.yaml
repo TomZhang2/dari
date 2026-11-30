@@ -2,6 +2,7 @@
 packages:
   - dsh-plugin-dari
   - dsh-plugin-dari-client
+  - dsh-plugin-exam
 
 catalog:
   typescript: ^7.0.2

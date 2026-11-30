@@ -129,7 +129,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    const members=intent.steps.flatMap(step=>step.kind==='project'&&step.value.kind==='record'?Object.values(step.value.fields).flatMap(expr=>expr.kind==='call'&&expr.name==='not_none'?expr.args:[expr]).filter(expr=>expr.kind==='member'&&expr.member.kind==='dimension'):[]);
    const target=members.find(located)??(members.length===1?members[0]:undefined);
    if(target?.kind==='member'){
-    const alias=hint(target).split('.')[0],grouped=intent.steps.some(step=>step.kind==='group_by_identity'&&step.node===target.node);
+    const alias=(hint(target) ?? 'node').split('.')[0]!,grouped=intent.steps.some(step=>step.kind==='group_by_identity'&&step.node===target.node);
     return new Fault(message,modelLocations.get(target)?.at??query.at,{stage:'model',code:'model-grouping',expression:hint(target),reason:grouped?'该节点已经按身份分组，但模型未声明该身份能决定此字段；记录属性不自动成为身份属性':'该字段不是已发布的分类分组键，当前身份分组也未证明它唯一确定',suggestion:grouped?'使用该身份决定的已发布属性；若需要记录级字段，保留记录粒度或选择该字段允许的聚合，不任取一条记录':'若按 '+alias+' 的身份统计，在完整关联与筛选计划上写 let grouped = rows |> group_by_identity('+alias+');，再从 grouped |> project({...}) 继续；只有身份决定的属性可随同投影。已关联目标节点时优先使用其类型化身份；源节点的引用字段不自动成为目标身份的分组键'});
    }
   }
