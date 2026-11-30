@@ -96,6 +96,7 @@ async function prepareLocalWorkspace(root: string, cwd: string) {
       throw Error('ws_rpath 指向 workspace_dir 以外');
     }
   }
+
 }
 
 export function apply(ctx) {
