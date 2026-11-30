@@ -114,7 +114,7 @@ if (parentPort && workerData?.dariExecutionWorker === true) {
         database: request.database,
         postgresEnv: workerData.postgresEnv,
         dialect: workerData.dialect,
-        uql: await loadUqlExecutor(workerData.uqlExecutor, { model: workerData.model || undefined }),
+        uql: await loadUqlExecutor(workerData.uqlExecutor, { model: request.model }),
       });
       try {
         const result = await createServiceHandler(integration)(request);

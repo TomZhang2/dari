@@ -9,6 +9,7 @@ import type {PluginConfig} from './config.ts';
 import type {Knowledge} from './knowledge.ts';
 import type {AttachmentsService,ToolDefinition,ToolExec} from './host.ts';
 import type {TimeContext} from './time-context.ts';
+import {loadUqlExecutorFactory} from './uql-executor.ts';
 import {resolveDialect} from './dialect.ts';
 
 
@@ -47,8 +48,12 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   workers.set(workerKey,w);return w;
  }
  const models=new Map<string,PluginWorker>();
- function modelRequest(entry:ReturnType<Knowledge['ensureWorkspace']>,request:unknown,signal?:AbortSignal){
+ async function modelRequest(entry:ReturnType<Knowledge['ensureWorkspace']>,request:unknown,signal?:AbortSignal){
   if(!entry.settings.model)throw Error('DARI requires a model');
+  if(dialect==='Uql'){
+   if(!c.uqlExecutor)throw Error('UQL dialect requires a UQL executor');
+   await loadUqlExecutorFactory(c.uqlExecutor);
+  }
   if(options.config?.service)return worker(entry.settings.dataFile??'',entry.settings.model).request(request);
   signal?.throwIfAborted();
   if(closed)throw Error('DARI tools disposed');
@@ -87,7 +92,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source},signal);
    signal?.throwIfAborted();
    if(closed)throw Error('DARI tools disposed');
-   return execution.request({...request,proofs,database:needsDataFile?env.entry.settings.dataFile:undefined},signal);
+   return execution.request({...request,proofs,model:env.entry.settings.model,database:needsDataFile?env.entry.settings.dataFile:undefined},signal);
   }).finally(()=>{
    pendingSubmits--;
    if(submitQueues.get(env.key)===task)submitQueues.delete(env.key);

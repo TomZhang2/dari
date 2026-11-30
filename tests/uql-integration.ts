@@ -50,7 +50,7 @@ try {
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       const expectedRejection = expectedRejections[file];
-      if (asserting && (!expectedRejection || !expectedRejection.test(why))) mismatched.push([file, 'unexpected rejection: ' + message(error)]);
+      if (asserting && (!expectedRejection || !expectedRejection.test(why))) mismatched.push([file, 'unexpected rejection: ' + why]);
       else rejected.push([file, message(error)]);
     }
   }

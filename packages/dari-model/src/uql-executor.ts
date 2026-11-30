@@ -38,10 +38,15 @@ function assertExecutor(value: unknown): UqlExecutor {
   return executor as UqlExecutor;
 }
 
+export async function loadUqlExecutorFactory(path: string): Promise<OpenUqlExecutor> {
+  const module: Record<string, unknown> = await import(pathToFileURL(pathResolve(path)).href);
+  if (typeof module.openUqlExecutor !== 'function') throw new Error('UQL executor module must export openUqlExecutor(options)');
+  return module.openUqlExecutor as OpenUqlExecutor;
+}
+
 /** 按模块路径加载执行器；路径为空时返回 undefined，由调用方决定是否允许。 */
 export async function loadUqlExecutor(path: string | undefined, options: { model?: string } = {}): Promise<UqlExecutor | undefined> {
   if (!path) return undefined;
-  const module: Record<string, unknown> = await import(pathToFileURL(pathResolve(path)).href);
-  if (typeof module.openUqlExecutor !== 'function') throw new Error('UQL executor module must export openUqlExecutor(options)');
-  return assertExecutor(await (module.openUqlExecutor as OpenUqlExecutor)(options));
+  const open = await loadUqlExecutorFactory(path);
+  return assertExecutor(await open(options));
 }
