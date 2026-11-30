@@ -1,4 +1,5 @@
-import {createHash} from 'node:crypto';
+import {availableParallelism} from 'node:os';
+import {ExecutionPool} from './execution-pool.ts';
 import {PluginWorker} from './plugin-worker.ts';
 import {readDariSource} from './source-file.ts';
 import {spawn,type ChildProcessWithoutNullStreams} from 'node:child_process';
@@ -62,13 +63,19 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   models.set(key,model);
   return model.request(request,signal);
  }
- const executionWorkers=new Map<number,PluginWorker>();
+ const postgresEnv=options.config?.postgresEnv;
+ const maxConcurrentExecutions=options.config?.maxConcurrentExecutions??
+  (postgresEnv?8:Math.min(4,availableParallelism()));
+ if(!Number.isSafeInteger(maxConcurrentExecutions)||maxConcurrentExecutions<1||maxConcurrentExecutions>100)
+  throw Error('DARI maxConcurrentExecutions must be between 1 and 100');
+ const execution=new ExecutionPool(maxConcurrentExecutions,
+  onClose=>new PluginWorker('',postgresEnv,onClose,true));
  const submitQueues=new Map<string,Promise<unknown>>();
  let pendingSubmits=0;
  function submit(env:ReturnType<typeof environment>,request:{source:string;method:string},signal?:AbortSignal){
   if(options.config?.service)return worker(env.entry.settings.dataFile??'',env.entry.settings.model).request(request);
   signal?.throwIfAborted();
-  if(closed||pendingSubmits>=32)throw Error('DARI submit queue is unavailable');
+  if(closed||pendingSubmits>=maxConcurrentExecutions+32)throw Error('DARI submit queue is unavailable');
   pendingSubmits++;
   const previous=submitQueues.get(env.key);
   const task=(previous?.catch(()=>{})??Promise.resolve()).then(async()=>{
@@ -76,15 +83,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source},signal);
    signal?.throwIfAborted();
    if(closed)throw Error('DARI tools disposed');
-   const lane=createHash('sha256').update(env.key).digest()[0]%2;
-   let executor=executionWorkers.get(lane);
-   if(!executor){
-    executor=new PluginWorker('',options.config?.postgresEnv,()=>{
-     if(executionWorkers.get(lane)===executor)executionWorkers.delete(lane);
-    },true);
-    executionWorkers.set(lane,executor);
-   }
-   return executor.request({...request,proofs,database:options.config?.postgresEnv?undefined:env.entry.settings.dataFile},signal);
+   return execution.request({...request,proofs,database:postgresEnv?undefined:env.entry.settings.dataFile},signal);
   }).finally(()=>{
    pendingSubmits--;
    if(submitQueues.get(env.key)===task)submitQueues.delete(env.key);
@@ -143,5 +142,5 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
  return {tools,async infoContracts(points:any[],exec:ToolExec){
   exec.signal?.throwIfAborted();const entry=options.knowledge.ensureWorkspace(exec);
   const result=await modelRequest(entry,{method:'inspect',input:points},exec.signal);exec.signal?.throwIfAborted();return result;
- },dispose(){closed=true;for(const model of models.values())model.close();for(const executor of executionWorkers.values())executor.close();for(const {child}of workers.values()){child.stdin.end();const timer=setTimeout(()=>{if(child.pid)try{process.kill(-child.pid,'SIGTERM');}catch{}},2000);timer.unref();child.once('exit',()=>clearTimeout(timer));}workers.clear();contexts.clear();}};
+ },dispose(){closed=true;for(const model of models.values())model.close();execution.close();for(const {child}of workers.values()){child.stdin.end();const timer=setTimeout(()=>{if(child.pid)try{process.kill(-child.pid,'SIGTERM');}catch{}},2000);timer.unref();child.once('exit',()=>clearTimeout(timer));}workers.clear();contexts.clear();}};
 }
