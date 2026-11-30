@@ -479,38 +479,6 @@ export function createExamRuntime({defaultCwd, loadState}: {
         }));
         return send({sessions: entries});
       }
-      if (method === 'GET' && url.pathname === '/next') {
-        const timeout = Number(url.searchParams.get('timeout') ?? 180);
-        if (!Number.isFinite(timeout) || timeout < 0) throw Error('等待时长必须为非负秒数');
-        const deadline = performance.now() + timeout * 1000;
-        const seen = new Set();
-        let debounceLimit;
-        let quietUntil;
-        while (!closed && !signal?.aborted) {
-          const items = [...followed].flatMap(session =>
-            getSession(session).nextItems().map(item => ({...item, session})));
-          const now = performance.now();
-          if (items.length) {
-            debounceLimit ??= now + 1200;
-            for (const item of items) {
-              const key = JSON.stringify([item.session, item.kind, item.id]);
-              if (!seen.has(key)) {
-                seen.add(key);
-                quietUntil = now + 400;
-              }
-            }
-            const returnAt = Math.min(quietUntil, debounceLimit);
-            if (now >= returnAt) return send({status: 'item', item: items[0], items});
-            await sleep(Math.min(100, returnAt - now));
-          } else {
-            if (!followed.size || now >= deadline) return send({status: 'idle'});
-            debounceLimit = undefined;
-            seen.clear();
-            await sleep(Math.min(100, deadline - now));
-          }
-        }
-        return send({status: 'idle'});
-      }
       if (typeof name !== 'string') throw Error('需要具名会话');
       const session = getSession(name, method === 'POST' && request === '/new-session');
       const reply = await session.handle(method, url.pathname, payload);
@@ -525,9 +493,46 @@ export function createExamRuntime({defaultCwd, loadState}: {
 
   return {
     dispatch,
+    pending() {
+      return {
+        active: !closed && followed.size > 0,
+        items: closed ? [] : [...followed].flatMap(session =>
+          getSession(session).nextItems().map(item => ({...item, session}))),
+      };
+    },
     close() {
       closed = true;
       for (const session of sessions.values()) session.close();
     },
   };
+}
+
+export async function waitForItems(timeout: number, snapshot, signal?: AbortSignal) {
+  const deadline = performance.now() + timeout * 1000;
+  const seen = new Set();
+  let debounceLimit;
+  let quietUntil;
+  while (!signal?.aborted) {
+    const {items, active} = snapshot();
+    const now = performance.now();
+    if (items.length) {
+      debounceLimit ??= now + 1200;
+      for (const item of items) {
+        const key = JSON.stringify([item.connection, item.session, item.kind, item.id]);
+        if (!seen.has(key)) {
+          seen.add(key);
+          quietUntil = now + 400;
+        }
+      }
+      const returnAt = Math.min(quietUntil, debounceLimit);
+      if (now >= returnAt) return {status: 'item', item: items[0], items};
+      await sleep(Math.min(100, returnAt - now));
+    } else {
+      if (!active || now >= deadline) return {status: 'idle'};
+      debounceLimit = undefined;
+      seen.clear();
+      await sleep(Math.min(100, deadline - now));
+    }
+  }
+  return {status: 'idle'};
 }

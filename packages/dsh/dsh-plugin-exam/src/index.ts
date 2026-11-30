@@ -1,5 +1,7 @@
+import {mkdir, readFile, realpath} from 'node:fs/promises';
+import {isAbsolute, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createExamRuntime, resolveWorkspace, sessionName} from './runtime.ts';
+import {createExamRuntime, sessionName, waitForItems} from './runtime.ts';
 import {runDecisions} from './decisions.ts';
 import {questionTools} from './questions.ts';
 
@@ -27,7 +29,7 @@ const decision = {
 };
 
 async function connect(target, signal) {
-  const address = new URL(/^\d+$/.test(target) ? 'http://127.0.0.1:' + target : target);
+  const address = new URL(target);
   if (!['http:', 'https:'].includes(address.protocol) || address.username || address.password) {
     throw Error('请提供 DSH 的 HTTP 地址或本机端口');
   }
@@ -48,14 +50,63 @@ async function connect(target, signal) {
   return {base, cookie};
 }
 
+function connectionSchema(type: string, key: string) {
+  return {
+    type: 'object',
+    properties: {type: {const: type}, [key]: {type: 'string'}, workspace_dir: {type: 'string'}},
+    required: ['type', key],
+    additionalProperties: false,
+  };
+}
+
+function sessionSchema(field: string, required: boolean) {
+  return {
+    type: 'object',
+    minProperties: 1,
+    additionalProperties: {
+      type: 'object',
+      properties: {connection: {type: 'string'}, [field]: {type: 'string'}},
+      required: required ? ['connection', field] : ['connection'],
+      additionalProperties: false,
+    },
+  };
+}
+
+function sessionWorkspace(root: string, path: string) {
+  if (typeof path !== 'string' || !path || isAbsolute(path) || path.split(/[\\/]/).includes('..')) {
+    throw Error('ws_rpath 须为 workspace_dir 下的相对路径');
+  }
+  return resolve(root, path);
+}
+
+function isLocal(base: string) {
+  return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname);
+}
+
+async function prepareLocalWorkspace(root: string, cwd: string) {
+  await mkdir(root, {recursive: true});
+  const actualRoot = await realpath(root);
+  let directory = actualRoot;
+  for (const part of relative(root, cwd).split('/').filter(Boolean)) {
+    const next = join(directory, part);
+    await mkdir(next, {recursive: true});
+    directory = await realpath(next);
+    const offset = relative(actualRoot, directory);
+    if (isAbsolute(offset) || offset === '..' || offset.startsWith('../')) {
+      throw Error('ws_rpath 指向 workspace_dir 以外');
+    }
+  }
+}
+
 export function apply(ctx) {
   ctx.systemPrompt.section({
     name: 'exam-tools',
     order: 100,
     interpolate: false,
     text: [
-      '用 exam_connect 连接考生 DSH，target 填用户提供的登录 URL，可用 default_workspace_path 指定默认考生工作区。',
-      '用 exam_new_sessions 批量建立具名会话，或用 exam_attach_sessions 根据 DSH 会话 ID 接入已有会话。exam_list_sessions 查看连接中的会话。',
+      '用 exam_connect 的对象键命名连接。type 为 dsh 时填 url，为 dsh-url-file 时填 path。workspace_dir 默认是考官工作区下的 .exam-ws。',
+      '用 exam_create_sessions 的对象键命名考生会话。每项填 connection，ws_rpath 默认是会话名。显式指定相同的相对路径可共用工作区。会话名在当前考官会话内唯一。',
+      '用 exam_attach_sessions 接入已有会话，每项填 connection 和 session_id。exam_list_managed_sessions 查看管理中的会话。',
       '用 exam_decide 的 items 提交决策，键是具名会话名，值是带 kind 的对象。ask 可用 opening: true 发定稿开场白，用 question 发题，用 step 发定稿追问，用 text 发自由消息。',
       '省略 items 可等待下一批待办。每项回执的 session 是会话名，id 是待办 ID。submit、approve 和 ack 的 item 填该 ID。submit 可用 answers 按具体问题 ID 填写答案，approve 的 decision 填 allow 或 reject。',
       '同一批决策并行投递。同一会话有多个澄清待办时，可用数组分别回答。完成待办可用 ack 确认，或在下一次 ask 中带上该待办 ID。',
@@ -63,62 +114,116 @@ export function apply(ctx) {
     ].join('\n'),
   });
   const questions = questionTools(fileURLToPath(new URL('../../../../../exam/', import.meta.url)));
-  const connections = new Map();
-  const attempts = new Map();
-  const examinerSession = exec => {
+  type Connection = {runtime: ReturnType<typeof createExamRuntime>; base: string; workspaceDir: string};
+  type Examiner = {connections: Map<string, Connection>; sessions: Map<string, string>};
+  const examiners = new Map<string, Examiner>();
+
+  function examiner(exec): Examiner {
     const id = exec?.agent?.session?.id;
     if (!id) throw Error('无法识别考官会话');
-    return id;
-  };
+    let state = examiners.get(id);
+    if (!state) {
+      state = {connections: new Map(), sessions: new Map()};
+      examiners.set(id, state);
+    }
+    return state;
+  }
+
   ctx.effect(() => () => {
-    for (const {runtime} of connections.values()) runtime.close();
-    connections.clear();
-    attempts.clear();
+    for (const state of examiners.values()) {
+      for (const {runtime} of state.connections.values()) runtime.close();
+    }
+    examiners.clear();
   });
-  async function request(method, path, session, payload, exec) {
-    exec?.signal?.throwIfAborted();
-    const connection = connections.get(examinerSession(exec));
-    if (!connection) throw Error('请先用 exam_connect 连接目标 DSH');
-    const {code, body} = await connection.runtime.dispatch(method, path, session, payload, exec?.signal);
+
+  async function dispatch(connection: Connection, method: string, path: string, session, payload, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const {code, body} = await connection.runtime.dispatch(method, path, session, payload, signal);
     if (code >= 400 || body.error) throw Error(body.error ?? 'HTTP ' + code);
     return body;
+  }
+
+  async function manageSessions(entries, exec, attach: boolean) {
+    const state = examiner(exec);
+    const requests = Object.entries(entries).map(([name, value]) => {
+      const spec = value as {connection: string; ws_rpath?: string; session_id?: string};
+      sessionName(name);
+      const connection = state.connections.get(spec.connection);
+      if (!connection) throw Error('连接不存在：' + spec.connection);
+      if (state.sessions.has(name)) throw Error('会话名已存在：' + name);
+      const cwd = attach ? undefined : sessionWorkspace(connection.workspaceDir, spec.ws_rpath ?? name);
+      return {name, spec, connection, cwd};
+    });
+    for (const {name, spec} of requests) state.sessions.set(name, spec.connection);
+    const sessions = await Promise.all(requests.map(async ({name, spec, connection, cwd}) => {
+      try {
+        if (cwd && isLocal(connection.base)) await prepareLocalWorkspace(connection.workspaceDir, cwd);
+        const result = await dispatch(connection, 'POST', attach ? '/attach' : '/new-session', name,
+          attach ? {sessionId: spec.session_id} : {cwd}, exec?.signal);
+        return {name, connection: spec.connection, ...result};
+      } catch (error) {
+        state.sessions.delete(name);
+        return {name, connection: spec.connection, error: error.message};
+      }
+    }));
+    return {sessions};
   }
 
   const tools = [{
     name: 'exam_connect',
     timeoutMs: 10_000,
-    description: '为当前考官会话连接目标 DSH。target 可以是本机端口、HTTP 地址或带 token 的 DSH 登录链接。default_workspace_path 可指定默认考生工作区。',
+    description: '建立具名 DSH 连接。workspace_dir 默认为考官工作区下的 .exam-ws。',
     parameters: {
       type: 'object',
-      properties: {target: {type: 'string'}, default_workspace_path: {type: 'string'}},
-      required: ['target'],
-      additionalProperties: false,
+      minProperties: 1,
+      additionalProperties: {oneOf: [
+        connectionSchema('dsh', 'url'),
+        connectionSchema('dsh-url-file', 'path'),
+      ]},
     },
     output,
-    async execute({target, default_workspace_path}, exec) {
-      const id = examinerSession(exec);
-      const defaultCwd = default_workspace_path === undefined ? undefined : resolveWorkspace(default_workspace_path);
-      const attempt = Symbol();
-      attempts.set(id, attempt);
-      try {
-        const credentials = await connect(target, exec?.signal);
-        if (attempts.get(id) !== attempt) throw Error('连接请求已被替换');
-        const previous = connections.get(id);
-        const runtime = createExamRuntime({defaultCwd, loadState: () => credentials});
-        connections.set(id, {runtime, defaultCwd});
-        previous?.runtime.close();
-        return {base: credentials.base, default_workspace_path: defaultCwd};
-      } finally {
-        if (attempts.get(id) === attempt) attempts.delete(id);
-      }
+    async execute(entries, exec) {
+      const state = examiner(exec);
+      const callerWorkspace = exec?.agent?.session?.header?.cwd;
+      const requests = Object.entries(entries).map(([name, value]) => {
+        sessionName(name);
+        if (state.connections.has(name)) throw Error('连接名已存在：' + name);
+        const spec = value as {type: string; url?: string; path?: string; workspace_dir?: string};
+        if (!['dsh', 'dsh-url-file'].includes(spec.type)) throw Error('未知连接类型：' + spec.type);
+        const workspaceDir = spec.workspace_dir ?? (callerWorkspace && join(callerWorkspace, '.exam-ws'));
+        if (typeof workspaceDir !== 'string' || !isAbsolute(workspaceDir)) throw Error('workspace_dir 需要绝对路径');
+        return {name, spec, workspaceDir: resolve(workspaceDir)};
+      });
+      const connections = await Promise.all(requests.map(async ({name, spec, workspaceDir}) => {
+        try {
+          const signal = exec?.signal;
+          const url = spec.type === 'dsh-url-file'
+            ? (await readFile(resolve(callerWorkspace ?? '.', spec.path), {encoding: 'utf8', signal})).trim()
+            : spec.url;
+          const credentials = await connect(url, signal);
+          signal?.throwIfAborted();
+          if (state.connections.has(name)) throw Error('连接名已存在：' + name);
+          const runtime = createExamRuntime({loadState: () => credentials});
+          state.connections.set(name, {runtime, base: credentials.base, workspaceDir});
+          return {name, base: credentials.base, workspace_dir: workspaceDir};
+        } catch (error) {
+          return {name, error: error.message};
+        }
+      }));
+      return {connections};
     },
   }, {
-    name: 'exam_list_sessions',
-    description: '列出当前考官会话管理的具名考生会话及其关注状态。',
+    name: 'exam_list_managed_sessions',
+    description: '列出当前考官管理的具名考生会话、所属连接及关注状态。',
     parameters: {type: 'object', properties: {}, additionalProperties: false},
     output,
-    execute(_args, exec) {
-      return request('GET', '/sessions', undefined, undefined, exec);
+    async execute(_args, exec) {
+      const state = examiner(exec);
+      const entries = await Promise.all([...state.connections].map(async ([name, connection]) => {
+        const body = await dispatch(connection, 'GET', '/sessions', undefined, undefined, exec?.signal);
+        return body.sessions.map(session => ({...session, connection: name}));
+      }));
+      return {sessions: entries.flat()};
     },
   }, {
     name: 'exam_decide',
@@ -137,57 +242,37 @@ export function apply(ctx) {
       if (!Number.isFinite(timeout) || timeout < 0 || timeout > 180) throw Error('timeout 须在 0 至 180 秒之间');
       const decisions = Object.entries(items).flatMap(([session, value]) =>
         (Array.isArray(value) ? value : [value]).map(({kind, ...fields}) => ({...fields, session, action: kind})));
+      const state = examiner(exec);
       return runDecisions({
         decisions, timeout, questions,
-        request: (method, path, session, payload) => request(method, path, session, payload, exec),
+        request(method, path, session, payload) {
+          const connection = state.connections.get(state.sessions.get(session));
+          if (!connection) throw Error('会话未接入：' + session);
+          return dispatch(connection, method, path, session, payload, exec?.signal);
+        },
+        wait: timeout => waitForItems(timeout, () => {
+          const pending = [...state.connections].map(([connection, {runtime}]) => {
+            const {active, items} = runtime.pending();
+            return {active, items: items.map(item => ({...item, connection}))};
+          });
+          return {active: pending.some(entry => entry.active), items: pending.flatMap(entry => entry.items)};
+        }, exec?.signal),
       });
     },
   }, {
     name: 'exam_attach_sessions',
     timeoutMs: 15_000,
-    description: '按具名会话名和 DSH 会话 ID 接入既有考生会话。',
-    parameters: {
-      type: 'object',
-      properties: {sessions: {type: 'object', minProperties: 1, additionalProperties: {type: 'string'}}},
-      required: ['sessions'],
-      additionalProperties: false,
-    },
+    description: '按具名会话名、连接名和 DSH 会话 ID 接入既有考生会话。',
+    parameters: sessionSchema('session_id', true),
     output,
-    async execute({sessions}, exec) {
-      const entries = Object.entries(sessions);
-      entries.forEach(([name]) => sessionName(name));
-      const outcomes = await Promise.allSettled(entries.map(([name, sessionId]) =>
-        request('POST', '/attach', name, {sessionId}, exec)));
-      return {sessions: outcomes.map((outcome, index) => outcome.status === 'fulfilled'
-        ? outcome.value
-        : {name: entries[index][0], error: outcome.reason.message})};
-    },
+    execute: (entries, exec) => manageSessions(entries, exec, true),
   }, {
-    name: 'exam_new_sessions',
+    name: 'exam_create_sessions',
     timeoutMs: 15_000,
-    description: '在指定工作区并行创建多个具名考生会话。创建后可用 exam_decide 投递开场白或题目。',
-    parameters: {
-      type: 'object',
-      properties: {
-        cwd: {type: 'string'},
-        names: {type: 'array', minItems: 1, uniqueItems: true, items: {type: 'string'}},
-      },
-      required: ['names'],
-      additionalProperties: false,
-    },
+    description: '并行创建具名会话。每项指定 connection，ws_rpath 默认是具名会话名。',
+    parameters: sessionSchema('ws_rpath', false),
     output,
-    async execute({cwd, names}, exec) {
-      const connection = connections.get(examinerSession(exec));
-      if (!connection) throw Error('请先用 exam_connect 连接目标 DSH');
-      const directory = resolveWorkspace(cwd ?? connection.defaultCwd);
-      if (!Array.isArray(names) || !names.length || new Set(names).size !== names.length) throw Error('names 须包含互异的会话名');
-      names.forEach(sessionName);
-      const outcomes = await Promise.allSettled(names.map(name =>
-        request('POST', '/new-session', name, {cwd: directory}, exec)));
-      return {sessions: outcomes.map((outcome, index) => outcome.status === 'fulfilled'
-        ? {name: names[index], ...outcome.value}
-        : {name: names[index], error: outcome.reason.message})};
-    },
+    execute: (entries, exec) => manageSessions(entries, exec, false),
   }];
   for (const tool of tools) {
     const dispose = ctx.tools.register(tool);

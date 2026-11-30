@@ -1,6 +1,6 @@
 import {sessionName} from './runtime.ts';
 
-export async function runDecisions({decisions = [], timeout = 180, request, questions}) {
+export async function runDecisions({decisions = [], timeout = 180, request, wait, questions}) {
   if (!Array.isArray(decisions)) throw Error('决策必须是数组');
   if (!Number.isFinite(timeout) || timeout < 0) throw Error('等待时长必须为非负秒数');
   const {composeAsk, questionId, questionFile} = questions;
@@ -34,6 +34,6 @@ export async function runDecisions({decisions = [], timeout = 180, request, ques
     }
   }));
   if (results.some(result => result.status === 'failed')) return {status: 'failed', decisions: results};
-  const next = await request('GET', '/next?' + new URLSearchParams({timeout: String(timeout)}));
+  const next = await wait(timeout);
   return results.length ? {...next, decisions: results} : next;
 }
