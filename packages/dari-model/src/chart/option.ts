@@ -176,7 +176,7 @@ export const buildOption = (
   valueLabels: {category?: ReadonlyMap<string,string>; series?: ReadonlyMap<string,string>} = {},
 ): { option: EChartsCoreOption; height: number } => {
   if (rows.length === 0) {
-    if (!spec.allowNoData) throw new Error('图表没有数据；允许无数据时设置 spec.allowNoData: True');
+    if (spec.allowNoData === false) throw new Error('图表没有数据；允许无数据时设置 spec.allowNoData: True');
     const layout = resolveLayout({categories: [], overrides: spec.layout ?? {}});
     return {option: emptyOption(spec, layout), height: plotHeight('column', 0, layout.labelFont)};
   }

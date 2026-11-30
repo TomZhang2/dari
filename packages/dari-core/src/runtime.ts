@@ -440,7 +440,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
    const {index,columns,values}=pivot;
    const rows:SqlRow[]=binding(ref('data'));
    const spec=presentationSpec(n);
-   if(!rows.length&&!spec.allow_no_data)throw Error('Table has no data; set allow_no_data:True when an empty result is acceptable');
+   if(!rows.length&&spec.allow_no_data===false)throw Error('Table has no data; set allow_no_data:True when an empty result is acceptable');
    const fields=input.result!.element.fields!;
    const keys=pivotLabels(rows,columns,index);
    const byIndex=new Map<string,{axis:unknown;cells:Map<string,unknown>}>();
@@ -469,12 +469,12 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
    ]);
    const csvHeaders=policy?.suffix?[index,...[...keys.values()].map(label=>label+' ('+policy.suffix+')')]:headers;
    const markdownRow=(row:unknown[])=>'| '+row.map(value=>value==null?'':md(value)).join(' | ')+' |';
-   const content=[markdownRow(headers),markdownRow(headers.map(()=> '---')),...displayRows.map(markdownRow)].join('\n');
+   const content=[markdownRow(headers),markdownRow(headers.map(()=> '---')),...displayRows.map(markdownRow)].join('\n')+(rows.length?'':'\n\n无数据');
    const tableHtml='<table><thead><tr>'+headers.map(header=>'<th>'+html(header)+'</th>').join('')+'</tr></thead><tbody>'+
     displayRows.map(row=>'<tr>'+row.map(value=>'<td>'+ (value==null?'':html(value))+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
    const csv=csvCells([csvHeaders,...csvRows]);
    const fence='`'.repeat(Math.max(3,...(csv.match(/`+/g)??[]).map(run=>run.length+1)));
-   return withTotal({kind:'table',content,html:tableHtml,title:spec.title,dataText:fence+'csv\n'+csv+'\n'+fence});
+   return withTotal({kind:'table',content,html:tableHtml+(rows.length?'':'<p>无数据</p>'),title:spec.title,dataText:fence+'csv\n'+csv+'\n'+fence});
   }
   if(n.checkedSpec&&p.host){
    const rows=(name:string)=>binding(name).map((row:any)=>Object.fromEntries(Object.entries(row).map(([k,v]:[string,any])=>[k,v&&typeof v==='object'&&typeof v.tag==='string'?display(v):v])));
@@ -498,7 +498,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   const field=(key:string)=>{const projection=a[key],contract=projection.checkedType,row=p.bindings.get(ref('data'))!.result!.element;if(contract?.kind!=='projection'||!same(contract.input,row)||!same(contract.output,projectionType(row,projection.path)))throw Error('Field projection does not match its checked row contract');return projection.path.join('.');};
   if(n.name==='Table'){
    const spec=presentationSpec(n),fields=n.checkedFields,rows=binding(ref('data')),columns=spec.columns??Object.keys(fields),labels=spec.labels??{};
-   if(!rows.length&&!spec.allow_no_data)throw Error('Table has no data; set allow_no_data:True when an empty result is acceptable');
+   if(!rows.length&&spec.allow_no_data===false)throw Error('Table has no data; set allow_no_data:True when an empty result is acceptable');
    const cell=(row:SqlRow,key:string)=>{
     const mapping=Object.hasOwn(spec.value_labels??{},key)?spec.value_labels[key]:undefined;
     const input=Object.hasOwn(row,key)?row[key]:readProjection(row,key.split('.'));
@@ -508,7 +508,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
    };
    const content='| '+columns.map((key:string)=>md(labels[key]??key)).join(' | ')+' |\n| '+columns.map(()=>'---').join(' | ')+' |\n'+rows.map((row:any)=>'| '+columns.map((key:string)=>md(cell(row,key))).join(' | ')+' |').join('\n');
    const tableHtml='<table><thead><tr>'+columns.map((key:string)=>'<th>'+html(labels[key]??key)+'</th>').join('')+'</tr></thead><tbody>'+rows.map((row:any)=>'<tr>'+columns.map((key:string)=>'<td>'+html(cell(row,key))+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
-   return withTotal({kind:'table',content,html:tableHtml,title:spec.title});
+   return withTotal({kind:'table',content,html:tableHtml+(rows.length?'':'<p>无数据</p>'),title:spec.title});
   }
   if(n.name==='ColumnChart'){
    const rows=binding(ref('data')).map((row:any)=>({...row,...Object.fromEntries(['x','value'].map(key=>[a[key].path.join('.'),readProjection(row,a[key].path)]))})),x=field('x'),y=field('value'),width=Math.max(320,rows.length*80),height=240,max=Math.max(1,...rows.map((r:any)=>Number(r[y]??0)));

@@ -29,7 +29,7 @@ export function repairSuggestion(message:string):string|undefined {
  if(/stack requires Stack::/.test(message))return 'stack 使用 Stack::None、Stack::Total 或 Stack::Percent，按需要选择并列、原值堆叠或构成比堆叠';
  if(/Stacking requires an additive|does not allow Sum/.test(message))return '堆叠使用允许 Sum 的同类指标；同一指标只需并列时选择 GroupedBarChart，不同指标并列时选择 MultiBarChart，保留业务类型';
  if(/precision requires/.test(message))return 'precision 使用 0..12 的静态整数；它只改变展示，不改变原始数据精度';
- if(/allow_no_data|图表没有数据/.test(message))return '先核对筛选口径；若业务允许无数据，显式设置 spec.allow_no_data: True，否则保留错误，不填造占位数据';
+ if(/allow_no_data|图表没有数据/.test(message))return '先核对筛选口径；若业务允许无数据，移除 spec.allow_no_data: False';
  if(/Use \$\.field/.test(message))return '字段选择写为 $.field，不使用字符串或匿名函数';
  if(/Unknown component/.test(message))return '核对组件名称与大小写；扩展组件使用 PascalCase，普通标签使用小写';
  return undefined;

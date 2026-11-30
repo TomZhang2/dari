@@ -102,7 +102,7 @@ export const parseTableSpec = (spec: Record<string, unknown>): { title: string |
   if (spec.labels !== undefined && (!isRecord(spec.labels) || Object.values(spec.labels).some(value=>typeof value!=='string'||!value.trim()))) throw new TableSpecValidationError('table labels must map column names to nonempty strings');
   if (spec.allowNoData !== undefined && typeof spec.allowNoData !== 'boolean') throw new TableSpecValidationError('spec.allowNoData must be a boolean');
   return {
-    allowNoData: spec.allowNoData === true,
+    allowNoData: spec.allowNoData !== false,
     title: typeof spec.title === 'string' && spec.title.trim() !== '' ? spec.title.trim() : null,
     columns: Array.isArray(spec.columns) ? spec.columns as string[] : null,
     labels: (spec.labels ?? {}) as Record<string,string>,
@@ -277,7 +277,7 @@ export const parseChartSpec = (raw: unknown): { spec: ChartSpec } | { error: str
   };
   if (record.allowNoData !== undefined && typeof record.allowNoData !== 'boolean') return {error:'spec.allowNoData must be a boolean'};
   const spec: ChartSpec = {
-    allowNoData: record.allowNoData === true,
+    allowNoData: record.allowNoData !== false,
     kind: kind as ChartSpec['kind'],
     title: text('title'),
     x: text('x') ?? '',
