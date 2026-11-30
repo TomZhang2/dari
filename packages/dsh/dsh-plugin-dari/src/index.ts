@@ -11,6 +11,8 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { createServiceHandler, runService } from '@local/dari/service';
 import { createIntegration } from '@local/dari-model';
 import { createKnowledge } from '@local/dari-model';
+import { loadUqlExecutor } from '@local/dari-model';
+import type { ModelDialect } from '@local/dari-model';
 import { installWorkMethods } from './work-methods.ts';
 import { createTimeContext } from '@local/dari-model';
 import { guidedTools } from './guided-tools.ts';
@@ -68,8 +70,9 @@ if (process.env.DARI_SERVICE === '1') {
   const argv = process.argv.slice(2);
   const custom = argv.includes('--integration');
   await runService(argv, custom ? undefined : async (flags) => {
-    const options = JSON.parse(flags.options ?? '{}') as { model?: string; postgresEnv?: string };
-    return createIntegration({ model: options.model, database: flags.database, postgresEnv: options.postgresEnv });
+    const options = JSON.parse(flags.options ?? '{}') as { model?: string; postgresEnv?: string; dialect?: ModelDialect; uqlExecutor?: string };
+    return createIntegration({ model: options.model, database: flags.database, postgresEnv: options.postgresEnv, dialect: options.dialect,
+      uql: await loadUqlExecutor(options.uqlExecutor, { model: options.model }) });
   });
 }
 
@@ -78,6 +81,7 @@ if (parentPort && workerData?.dariModelWorker === true) {
   const integration = await createIntegration({
     model: workerData.model,
     postgresEnv: workerData.postgresEnv,
+    dialect: workerData.dialect,
     checkOnly: true,
   });
   const handle = createServiceHandler(integration);
@@ -109,6 +113,8 @@ if (parentPort && workerData?.dariExecutionWorker === true) {
         proofs: request.proofs,
         database: request.database,
         postgresEnv: workerData.postgresEnv,
+        dialect: workerData.dialect,
+        uql: await loadUqlExecutor(workerData.uqlExecutor, { model: workerData.model || undefined }),
       });
       try {
         const result = await createServiceHandler(integration)(request);
