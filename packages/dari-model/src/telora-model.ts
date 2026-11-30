@@ -8,11 +8,12 @@ import type {ModelCheckPort,IntentType,MemberSymbol,DatasetSymbol,RelationSymbol
 import {MODEL_ABI_VERSION,type EncodedIntent,type ProofReceipt} from '@local/dari-core';
 import type {Type} from '@local/dari-core';
 import {primaryCodecs} from '@local/dari-core/codecs';
+import type {ModelDialect} from './dialect.ts';
 
 type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:string;storage:string;nullable:boolean}&Partial<import("../../dari-core/src/model.ts").MemberCapabilities>;
 type WireDataset={id:string;symbol:string;members:WireMember[]};
-type WireTemplate={union_branches?:Pick<WireTemplate,'sql'|'bindings'>[];pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;bindings:any[];columns:(ResultColumn&{logical:string})[];max_rows:number|null};
-export async function openModel(artifact:string,dialect:'Sqlite'|'Postgres'='Sqlite'){
+type WireTemplate={union_branches?:Pick<WireTemplate,'sql'|'bindings'>[];pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings:any[];columns:(ResultColumn&{logical:string})[];max_rows:number|null};
+export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     accessSync(artifact);
     const buffer=new SharedArrayBuffer(8+8*1024*1024),state=new Int32Array(buffer,0,2),bytes=new Uint8Array(buffer,8);
     const worker=new Worker(new URL('./model-worker.mjs',import.meta.url),{execArgv:[],workerData:{buffer,artifact:pathResolve(artifact)}});
@@ -35,7 +36,7 @@ export async function openModel(artifact:string,dialect:'Sqlite'|'Postgres'='Sql
 type RequestModel = (method:string,input:unknown,origins?:InputOrigin[],digest?:string)=>any;
 export type ModelProofs = ReturnType<Awaited<ReturnType<typeof buildModelBridge>>['proofs']>;
 
-async function buildModelBridge(request:RequestModel,implementationId:string,dialect:'Sqlite'|'Postgres',
+async function buildModelBridge(request:RequestModel,implementationId:string,dialect:ModelDialect,
     stats={requests:0,checkMs:[] as number[],contractMs:0},close=async()=>{}){
     let templates:Map<string,WireTemplate>|undefined;
     function scalar(name:string):Type{return sharedTypes[name]??{kind:'scalar',name};}
@@ -113,12 +114,25 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             const {checked,constants,parameterTypes}=plan as {checked:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
             const bindings:any[]=[];
             // Scan SQL tokens: placeholders in quoted text/comments are not bindings.
+            // PostgreSQL reuses `$n` handles, SQLite renders `?n` handles, and the protocol
+            // adds `:__dari_n` parameters; UQL additionally renders bare positional `?` whose
+            // values come from the occurrence-ordered `allocated` array in text order.
             const template=total?checked.total_sql:checked.sql;
             if(!template)throw Error('Model transform contradicts published total row count capability');
+            const positional=dialect==='Uql';
+            const pattern=positional
+                ?/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)|\?/g
+                :/'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)/g;
             const bindSql=(template:string, allocated:WireTemplate["bindings"])=>{
                 const positions=new Map<string,number>();
-                return template.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)/g,(token,constant,parameter)=>{
-                if(constant===undefined&&parameter===undefined)return token;
+                let occurrences=0;
+                const sql=template.replace(pattern,(token,constant,parameter)=>{
+                if(constant===undefined&&parameter===undefined){
+                    if(!positional||token!=='?')return token;
+                    if(occurrences>=allocated.length)throw Error('Model transform contradicts published UQL bindings');
+                    bindings.push(allocated[occurrences++]);
+                    return '?';
+                }
                 const position=positions.get(token);
                 if(dialect==='Postgres'&&position!==undefined)return '$'+position;
                 const index=Number(parameter);
@@ -132,10 +146,12 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 positions.set(token,bindings.length);
                 return dialect==='Postgres'?'$'+bindings.length:'?';
                 });
+                if(positional&&occurrences!==allocated.length)throw Error('Model transform contradicts published UQL bindings');
+                return sql;
             };
             const sql=checked.union_branches
                 ?template.replace('__dari_union_branches__',()=>checked.union_branches!.map(branch=>bindSql(branch.sql,branch.bindings)).join(' UNION ALL '))
-                :bindSql(template,checked.bindings);
+                :bindSql(template,total?(checked.total_bindings??checked.bindings):checked.bindings);
             return {sql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined};
     }
     return {model,bind,stats,contract,codecs,codecModuleSource:contract.codec_module,

@@ -1,4 +1,5 @@
 import {Worker} from 'node:worker_threads';
+import type {ModelDialect} from './dialect.ts';
 
 type Task = {
     request: unknown;
@@ -17,11 +18,11 @@ export class PluginWorker {
 
     private readonly onClose: () => void;
 
-    constructor(model: string, postgresEnv: string | undefined, onClose: () => void, execution = false) {
+    constructor(model: string, remote: {postgresEnv?: string; dialect?: ModelDialect; uqlExecutor?: string}, onClose: () => void, execution = false) {
         this.onClose = onClose;
         this.thread = new Worker(new URL('./index.mjs', import.meta.url), {
             execArgv: [],
-            workerData: {dariModelWorker: !execution, dariExecutionWorker: execution, model, postgresEnv}
+            workerData: {dariModelWorker: !execution, dariExecutionWorker: execution, model, ...remote}
         });
         this.thread.on('message', ({result, error}) => {
             const task = this.active;

@@ -9,27 +9,33 @@ import type {PluginConfig} from './config.ts';
 import type {Knowledge} from './knowledge.ts';
 import type {AttachmentsService,ToolDefinition,ToolExec} from './host.ts';
 import type {TimeContext} from './time-context.ts';
+import {loadUqlExecutorFactory} from './uql-executor.ts';
+import {resolveDialect} from './dialect.ts';
 
 
 export function createDariTools(options:{config:PluginConfig['dari'];knowledge:Knowledge;timeContext:TimeContext;attachments?:()=>AttachmentsService|undefined}){
  const workers=new Map<string,{child:ChildProcessWithoutNullStreams;request:(value:unknown)=>Promise<any>}>();
  const contexts=new Map<string,{now:string;epochMillis:number;timeZone:string|null}>();
  let closed=false;
+ const c=options.config??{};
+ const postgresEnv=c.postgresEnv;
+ const dialect=resolveDialect({dialect:c.dialect,postgres:!!postgresEnv});
+ const remote={postgresEnv,dialect,uqlExecutor:c.uqlExecutor};
+ // UQL 与 PostgreSQL 远端不需要本地数据文件；SQLite 远端由 service 以 --database 打开。
+ const needsDataFile=!postgresEnv&&dialect!=='Uql';
  function worker(database:string,model:string){
   const workerKey=JSON.stringify([database,model,options.config]);
   let w=workers.get(workerKey);if(w)return w;
   if(closed)throw Error('DARI tools disposed');
-  const c=options.config??{};
   // 默认把宿主插件自身作为 service 入口：同一个 bundle 用 DARI_SERVICE 区分角色。
   const self=fileURLToPath(new URL('./index.mjs',import.meta.url));
   const service=c.service??self;
-  const postgresEnv=c.postgresEnv;
   if(postgresEnv&&!process.env[postgresEnv])throw Error('Missing PostgreSQL connection environment variable '+postgresEnv);
-  const remote=postgresEnv?[]:['--database',database];
-  const settings=JSON.stringify({model,postgresEnv});
+  const argsDatabase=needsDataFile?['--database',database]:[];
+  const settings=JSON.stringify({model,...remote});
   const args=c.service
-   ?[service,'--integration',c.integration??self,'--options',settings,...remote]
-   :[service,'--options',settings,...remote];
+   ?[service,'--integration',c.integration??self,'--options',settings,...argsDatabase]
+   :[service,'--options',settings,...argsDatabase];
   const env=c.service?process.env:{...process.env,DARI_SERVICE:'1'};
   const child=spawn(process.execPath,args,{stdio:['pipe','pipe','pipe'],detached:true,env});
   let stderr='',sequence=0;const pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
@@ -42,12 +48,16 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   workers.set(workerKey,w);return w;
  }
  const models=new Map<string,PluginWorker>();
- function modelRequest(entry:ReturnType<Knowledge['ensureWorkspace']>,request:unknown,signal?:AbortSignal){
+ async function modelRequest(entry:ReturnType<Knowledge['ensureWorkspace']>,request:unknown,signal?:AbortSignal){
   if(!entry.settings.model)throw Error('DARI requires a model');
+  if(dialect==='Uql'){
+   if(!c.uqlExecutor)throw Error('UQL dialect requires a UQL executor');
+   await loadUqlExecutorFactory(c.uqlExecutor);
+  }
   if(options.config?.service)return worker(entry.settings.dataFile??'',entry.settings.model).request(request);
   signal?.throwIfAborted();
   if(closed)throw Error('DARI tools disposed');
-  const key=JSON.stringify([entry.modelHash,options.config?.postgresEnv]);
+  const key=JSON.stringify([entry.modelHash,dialect]);
   let model=models.get(key);
   if(!model){
    if(models.size>=2){
@@ -55,7 +65,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
     if(!idle)throw Error('DARI model workers are busy');
     idle.close();
    }
-   model=new PluginWorker(entry.settings.model,options.config?.postgresEnv,()=>{
+   model=new PluginWorker(entry.settings.model,remote,()=>{
     if(models.get(key)===model)models.delete(key);
    });
   }
@@ -63,13 +73,12 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   models.set(key,model);
   return model.request(request,signal);
  }
- const postgresEnv=options.config?.postgresEnv;
  const maxConcurrentExecutions=options.config?.maxConcurrentExecutions??
   (postgresEnv?8:Math.min(4,availableParallelism()));
  if(!Number.isSafeInteger(maxConcurrentExecutions)||maxConcurrentExecutions<1||maxConcurrentExecutions>100)
   throw Error('DARI maxConcurrentExecutions must be between 1 and 100');
  const execution=new ExecutionPool(maxConcurrentExecutions,
-  onClose=>new PluginWorker('',postgresEnv,onClose,true));
+  onClose=>new PluginWorker('',remote,onClose,true));
  const submitQueues=new Map<string,Promise<unknown>>();
  let pendingSubmits=0;
  function submit(env:ReturnType<typeof environment>,request:{source:string;method:string},signal?:AbortSignal){
@@ -83,7 +92,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source},signal);
    signal?.throwIfAborted();
    if(closed)throw Error('DARI tools disposed');
-   return execution.request({...request,proofs,database:postgresEnv?undefined:env.entry.settings.dataFile},signal);
+   return execution.request({...request,proofs,model:env.entry.settings.model,database:needsDataFile?env.entry.settings.dataFile:undefined},signal);
   }).finally(()=>{
    pendingSubmits--;
    if(submitQueues.get(env.key)===task)submitQueues.delete(env.key);
@@ -116,7 +125,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
     return {text:'Succeed\n-------\n'+result.types.map((t:any)=>'- '+t.name+': '+t.type).join('\n')+(result.warnings?'\n\n'+result.warnings:'')};
    }
    const env=environment(exec);
-   if(!env.entry.settings.dataFile&&!options.config?.postgresEnv)throw Error('DARI requires the workspace dataFile');
+   if(!env.entry.settings.dataFile&&needsDataFile)throw Error('DARI requires the workspace dataFile');
    if(env.entry.settings.requireRunApproval)throw Error('DARI execution is unavailable when requireRunApproval is enabled');
    const request={method,source:source(env.entry.root,args.src_path),context:env.context,contextContractId:'dari-context/v2'};
    const result=await submit(env,request,exec.signal);

@@ -2,6 +2,7 @@ import { wasmModule } from './util.ts';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { errorText } from './host.ts';
+import type {RemoteDialect} from './dialect.ts';
 import type { WorkspaceProbe } from './host.ts';
 
 // 与机器、模型无关的默认值：部署配置提供默认模型，工作区可覆盖。
@@ -31,7 +32,8 @@ export interface DataSeerDeclaration {
 
 /** 部署 profile 的默认设置与宿主集成配置（VA 配置见 src/va.ts）。 */
 export interface PluginConfig extends DataSeerDeclaration {
-  dari?: { service?:string; integration?:string; postgresEnv?:string; maxConcurrentExecutions?:number };
+  /** `dialect` 缺省由 `postgresEnv` 推导；`uqlExecutor` 是导出 openUqlExecutor 的模块路径，供 uql 方言执行 */
+  dari?: { service?:string; integration?:string; postgresEnv?:string; maxConcurrentExecutions?:number; dialect?:RemoteDialect; uqlExecutor?:string };
   vocabularyHelper?: boolean;
   vaPreset?: string;
   vaReasoningEffort?: string;

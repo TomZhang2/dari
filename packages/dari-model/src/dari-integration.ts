@@ -4,22 +4,31 @@ import {registerCalendarFunctions,registerSqliteRegexp} from '@local/dari-core';
 import type {ModelCheckPort,ModelExecutionPort,Type} from '@local/dari-core';
 import {openPostgres} from './postgres-executor.ts';
 import {openModel,replayModel,type ModelProofs} from './telora-model.ts';
+import {resolveDialect,type ModelDialect} from './dialect.ts';
+import type {UqlExecutor} from './uql-executor.ts';
 import {dariHost} from './dari-host.ts';
 import {infoContracts} from './dari-info-contract.ts';
 /** Trusted integration loaded by the independent DARI service/LSP, never by draft source. */
-export async function createIntegration(options:{model?:string;database?:string;postgres?:string;postgresEnv?:string;checkOnly?:boolean;proofs?:ModelProofs}){
+export async function createIntegration(options:{model?:string;database?:string;postgres?:string;postgresEnv?:string;checkOnly?:boolean;proofs?:ModelProofs;dialect?:ModelDialect;uql?:UqlExecutor}){
  if(!options.model&&!options.proofs)throw Error('DARI ontology integration requires model');
  const connectionString=options.postgres??(options.postgresEnv?process.env[options.postgresEnv]:undefined);
  if(options.postgresEnv&&!connectionString)throw Error('Missing PostgreSQL connection environment variable '+options.postgresEnv);
  if(options.database && connectionString)throw Error('Configure one remote database');
- const dialect=connectionString?'Postgres':'Sqlite';
+ const dialect=resolveDialect({dialect:options.dialect,postgres:!!connectionString});
+ if(dialect==='Uql'&&!options.uql&&!options.checkOnly)throw Error('UQL dialect requires a UQL executor');
  if(options.proofs&&options.proofs.dialect!==dialect)throw Error('Execution dialect differs from checked model');
+ const uql=dialect==='Uql'?options.uql:undefined;
  const bridge=await (options.proofs?replayModel(options.proofs):openModel(options.model!,dialect));
  const postgres=connectionString&&!options.checkOnly?openPostgres(connectionString):undefined;
  const checker:ModelCheckPort=bridge.model;
  let db:DatabaseSync|undefined;
  const executor:ModelExecutionPort={contractId:checker.contractId,implementationId:checker.implementationId,execute(plan,parameters,includeTotal){
   const query=bridge.bind(plan,parameters);
+  if(uql){
+   if(query.pivot)throw Error('Remote pivot is unavailable for the UQL dialect');
+   const page=uql.read(query,includeTotal?bridge.bind(plan,parameters,true):undefined);
+   return {rows:page.rows,columns:query.columns,max_rows:query.max_rows,total:page.total};
+  }
   if(!postgres&&!options.database)throw Error('Remote IC execution requires a database path');
   if(!postgres&&!db){
    const connection=new DatabaseSync(options.database!,{readOnly:true});
@@ -59,5 +68,5 @@ export async function createIntegration(options:{model?:string;database?:string;
  const proofCapture: {startProofs():void; resetProofs():void; proofs():ModelProofs}=bridge;
  return {checker,executor,bridge:proofCapture,options:{host:dariHost,contextContractId:'dari-context/v2',contextType:{kind:'schema',fields:{now:scalar('DateTimeUtc'),epochMillis:scalar('EpochMillis'),timeZone:{kind:'option',inner:scalar('String')}}}},inspect:(points:unknown)=>{
   if(!Array.isArray(points))throw Error('inspect expects a list of knowledge points');return infoContracts(bridge.model,points);
- },close:async()=>{db?.close();await Promise.all([postgres?.close(),bridge.close()]);}};
+ },close:async()=>{db?.close();await Promise.all([postgres?.close(),uql?.close(),bridge.close()]);}};
 }
