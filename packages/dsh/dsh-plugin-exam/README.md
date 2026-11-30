@@ -1,13 +1,13 @@
 # DSH 考官插件
 
-在考官 profile 中启用 `@local/dsh-plugin-exam`。用 `exam_connect` 建立具名连接，`dsh` 提供登录 `url`，`dsh-url-file` 提供包含登录 URL 的 `path`。
+在考官 profile 中启用 `@local/dsh-plugin-exam`。用 `exam_connect` 建立具名连接，用 `kind: "local-dsh-port"` 按端口连接本机部署，或用 `kind: "dsh"` 和 `url` 直接连接。
 
 ```js
-exam_connect({ ic: { type: "dsh-url-file", path: ".deploy/10924/dsh/token" } })
+exam_connect({ ic: { kind: "local-dsh-port", port: 10924 } })
 exam_create_sessions({ s1: { connection: "ic" }, s2: { connection: "ic", ws_rpath: "shared" } })
 ```
 
-`workspace_dir` 默认为考官工作区下的 `.exam-ws`，`ws_rpath` 默认为会话名。同机的回环连接会创建工作区目录。跨机器连接时，路径须在目标机器上可用。会话名在当前考官会话内唯一。
+本机端口连接从伞仓的 `.deploy/<port>/dsh/token` 读取登录 URL，`workspace_dir` 默认为 `.deploy/<port>/exam_ws`。直接 URL 连接默认使用考官工作区下的 `.exam-ws`，`ws_rpath` 默认为会话名。同机的回环连接会创建工作区目录。跨机器连接时，路径须在目标机器上可用。会话名在当前考官会话内唯一。
 
 `exam_list_managed_sessions({})` 列出会话、所属连接、工作区和关注状态。
 

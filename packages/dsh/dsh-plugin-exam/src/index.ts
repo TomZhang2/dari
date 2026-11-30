@@ -50,11 +50,11 @@ async function connect(target, signal) {
   return {base, cookie};
 }
 
-function connectionSchema(type: string, key: string) {
+function connectionSchema(kind: string, key: string) {
   return {
     type: 'object',
-    properties: {type: {const: type}, [key]: {type: 'string'}, workspace_dir: {type: 'string'}},
-    required: ['type', key],
+    properties: {kind: {const: kind}, [key]: key === 'port' ? {type: 'integer', minimum: 1, maximum: 65535} : {type: 'string'}, workspace_dir: {type: 'string'}},
+    required: ['kind', key],
     additionalProperties: false,
   };
 }
@@ -104,7 +104,7 @@ export function apply(ctx) {
     order: 100,
     interpolate: false,
     text: [
-      '用 exam_connect 的对象键命名连接。type 为 dsh 时填 url，为 dsh-url-file 时填 path。workspace_dir 默认是考官工作区下的 .exam-ws。',
+      '用 exam_connect 的对象键命名连接。kind 为 local-dsh-port 时填 port，工作区默认是部署目录下的 exam_ws。kind 为 dsh 时填 url，工作区默认是考官工作区下的 .exam-ws。',
       '用 exam_create_sessions 的对象键命名考生会话。每项填 connection，ws_rpath 默认是会话名。显式指定相同的相对路径可共用工作区。会话名在当前考官会话内唯一。',
       '用 exam_attach_sessions 接入已有会话，每项填 connection 和 session_id。exam_list_managed_sessions 查看管理中的会话。',
       '用 exam_decide 的 items 提交决策，键是具名会话名，值是带 kind 的对象。ask 可用 opening: true 发定稿开场白，用 question 发题，用 step 发定稿追问，用 text 发自由消息。',
@@ -113,7 +113,8 @@ export function apply(ctx) {
       '成功发题或回应后自动关注会话。用 unfollow 取消关注，用 follow 接收已有会话的后续待办。',
     ].join('\n'),
   });
-  const questions = questionTools(fileURLToPath(new URL('../../../../../exam/', import.meta.url)));
+  const repository = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const questions = questionTools(join(repository, 'exam'));
   type Connection = {runtime: ReturnType<typeof createExamRuntime>; base: string; workspaceDir: string};
   type Examiner = {connections: Map<string, Connection>; sessions: Map<string, string>};
   const examiners = new Map<string, Examiner>();
@@ -172,13 +173,13 @@ export function apply(ctx) {
   const tools = [{
     name: 'exam_connect',
     timeoutMs: 10_000,
-    description: '建立具名 DSH 连接。workspace_dir 默认为考官工作区下的 .exam-ws。',
+    description: '建立具名 DSH 连接。本机部署可按端口连接，其他 DSH 可按登录 URL 连接。',
     parameters: {
       type: 'object',
       minProperties: 1,
       additionalProperties: {oneOf: [
         connectionSchema('dsh', 'url'),
-        connectionSchema('dsh-url-file', 'path'),
+        connectionSchema('local-dsh-port', 'port'),
       ]},
     },
     output,
@@ -188,18 +189,30 @@ export function apply(ctx) {
       const requests = Object.entries(entries).map(([name, value]) => {
         sessionName(name);
         if (state.connections.has(name)) throw Error('连接名已存在：' + name);
-        const spec = value as {type: string; url?: string; path?: string; workspace_dir?: string};
-        if (!['dsh', 'dsh-url-file'].includes(spec.type)) throw Error('未知连接类型：' + spec.type);
-        const workspaceDir = spec.workspace_dir ?? (callerWorkspace && join(callerWorkspace, '.exam-ws'));
+        const spec = value as {kind: string; url?: string; port?: number; workspace_dir?: string};
+        let deployment: string | undefined;
+        if (spec.kind === 'local-dsh-port') {
+          if (!Number.isInteger(spec.port) || spec.port < 1 || spec.port > 65535) throw Error('port 须为 1 至 65535 的整数');
+          deployment = join(repository, '.deploy', String(spec.port));
+        } else if (spec.kind !== 'dsh') {
+          throw Error('未知连接类型：' + spec.kind);
+        }
+        const workspaceDir = spec.workspace_dir ?? (deployment ? join(deployment, 'exam_ws') : callerWorkspace && join(callerWorkspace, '.exam-ws'));
         if (typeof workspaceDir !== 'string' || !isAbsolute(workspaceDir)) throw Error('workspace_dir 需要绝对路径');
-        return {name, spec, workspaceDir: resolve(workspaceDir)};
+        return {name, spec, deployment, workspaceDir: resolve(workspaceDir)};
       });
-      const connections = await Promise.all(requests.map(async ({name, spec, workspaceDir}) => {
+      const connections = await Promise.all(requests.map(async ({name, spec, deployment, workspaceDir}) => {
         try {
           const signal = exec?.signal;
-          const url = spec.type === 'dsh-url-file'
-            ? (await readFile(resolve(callerWorkspace ?? '.', spec.path), {encoding: 'utf8', signal})).trim()
+          const url = deployment
+            ? (await readFile(join(deployment, 'dsh', 'token'), {encoding: 'utf8', signal})).trim()
             : spec.url;
+          if (deployment) {
+            const address = URL.parse(url);
+            if (!address || !isLocal(address.origin) || Number(address.port) !== spec.port || !address.searchParams.get('token')) {
+              throw Error('部署登录 URL 无效或与指定端口不匹配');
+            }
+          }
           const credentials = await connect(url, signal);
           signal?.throwIfAborted();
           if (state.connections.has(name)) throw Error('连接名已存在：' + name);
