@@ -12,13 +12,23 @@ export async function runService(argv:string[]=process.argv.slice(2),makeIntegra
  const {flags}=argumentsOf(argv);
  for(const flag of Object.keys(flags))if(!['integration','options','database'].includes(flag))throw Error('Unknown option --'+flag);
  const integration=makeIntegration?await makeIntegration(flags):await loadIntegration(flags.integration,{...(flags.options?JSON.parse(flags.options):{}),...(flags.database?{database:flags.database}:{})});
- const programs=new Map<string,Program>();
+ const handle=createServiceHandler(integration);
  try{
- for await(const line of requests){
-  let id:unknown;
-  try{
-   if(Buffer.byteLength(line)>2*1024*1024)throw Error('Request exceeds 2 MiB');
-   const request=JSON.parse(line);id=request.id;let result:unknown;
+  for await(const line of requests){
+   let id:unknown;
+   try{
+    if(Buffer.byteLength(line)>2*1024*1024)throw Error('Request exceeds 2 MiB');
+    const request=JSON.parse(line);id=request.id;
+    process.stdout.write(JSON.stringify({id,result:await handle(request)})+'\n');
+   }catch(error){process.stdout.write(JSON.stringify({id,error:error instanceof Error?error.message:String(error)})+'\n');}
+  }
+ }finally{await integration.close?.();}
+}
+
+export function createServiceHandler(integration:import('./integration.ts').Integration){
+ const programs=new Map<string,Program>();
+ return async (request:any)=>{
+   let result:unknown;
    if(request.method==='inspect'){
     if(!integration.inspect)throw Error('Integration does not provide inspect');result=await integration.inspect(request.input);
    }else if(['check','resolve'].includes(request.method)){
@@ -32,8 +42,6 @@ export async function runService(argv:string[]=process.argv.slice(2),makeIntegra
      try{const run=resolve(p,sqlite(db),request.inputs??{},{model:integration.executor,context:request.context,contextContractId:request.contextContractId});result={answer:run.answer,artifacts:run.artifacts,queries:run.queries,dataDocument:run.dataDocument,deliveryId:run.deliveryId};}finally{db.close();}
     }
    }else throw Error('Unknown DARI service method');
-   process.stdout.write(JSON.stringify({id,result})+'\n');
-  }catch(error){process.stdout.write(JSON.stringify({id,error:error instanceof Error?error.message:String(error)})+'\n');}
- }
-}finally{await integration.close?.();}
+   return result;
+ };
 }

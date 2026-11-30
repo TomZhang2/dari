@@ -26,6 +26,18 @@ export async function openModel(artifact:string,dialect:'Sqlite'|'Postgres'='Sql
         stats.requests++;
         if(response.error){if(Array.isArray(response.error))throw new ModelCheckFailure(response.error);throw Error(modelErrorText(response.error));}return response.value;
     }
+    return buildModelBridge(request, createHash('sha256').update(readFileSync(artifact)).update(dialect).digest('hex'), dialect, stats, async ()=>{
+        if(!closed){closed=true;worker.postMessage({close:true});}
+        await exited;
+    });
+}
+
+type RequestModel = (method:string,input:unknown,origins?:InputOrigin[],digest?:string)=>any;
+export type ModelProofs = ReturnType<Awaited<ReturnType<typeof buildModelBridge>>['proofs']>;
+
+async function buildModelBridge(request:RequestModel,implementationId:string,dialect:'Sqlite'|'Postgres',
+    stats={requests:0,checkMs:[] as number[],contractMs:0},close=async()=>{}){
+    let templates:Map<string,WireTemplate>|undefined;
     function scalar(name:string):Type{return sharedTypes[name]??{kind:'scalar',name};}
     const types:Record<string,Type>=Object.create(null),businessTypes=new Map<string,Type>(),resolvingMeans=new Set<string>();
     let meanResults:Record<string,{logical:string;storage:string}>;
@@ -69,7 +81,7 @@ export async function openModel(artifact:string,dialect:'Sqlite'|'Postgres'='Sql
             const target=typesByLogical.get(reference[1]);
             type.displayName='Reference('+(target?show(target):reference[1])+')';
         }
-    }catch(e){worker.postMessage({close:true});throw e;}
+    }catch(e){await close();throw e;}
     stats.contractMs=performance.now()-started;
     const datasets:Record<string,DatasetSymbol>=Object.create(null);
     for(const item of contract.datasets){
@@ -85,11 +97,12 @@ export async function openModel(artifact:string,dialect:'Sqlite'|'Postgres'='Sql
     }
     const model:ModelCheckPort={
         contractId:contract.contract_id,
-        implementationId:createHash('sha256').update(readFileSync(artifact)).update(dialect).digest('hex'),
+        implementationId,
         datasets,types,relations:Object.fromEntries(contract.relations.map(r=>[r.symbol,{...r,kind:'relation' as const}])),
         check_type(intent:IntentType,encoded:EncodedIntent){
             const start=performance.now();
-            const checked:WireTemplate=request('ontology/model',{method:'transform',input:{intent:encoded.wire,dialect}},encoded.origins.map(o=>({...o,path:['input','intent',...o.path]})));
+            const checked:WireTemplate=request('ontology/model',{method:'transform',input:{intent:encoded.wire,dialect}},encoded.origins.map(o=>({...o,path:['input','intent',...o.path]})),encoded.digest);
+            templates?.set(encoded.digest,checked);
             stats.checkMs.push(performance.now()-start);
             const fields:Record<string,Type>=Object.create(null);
             for(const c of checked.columns){const t=business(c.logical,c.type);fields[c.name]=c.nullable?{kind:'option',inner:t}:t;}
@@ -126,6 +139,20 @@ export async function openModel(artifact:string,dialect:'Sqlite'|'Postgres'='Sql
             return {sql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined};
     }
     return {model,bind,stats,contract,codecs,codecModuleSource:contract.codec_module,
+        proofs(){return {contract,implementationId,dialect,templates:[...(templates??[])]};},
+        startProofs(){templates=new Map();},
+        resetProofs(){templates=undefined;},
         checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect}});},
-        async close(){if(!closed){closed=true;worker.postMessage({close:true});}await exited;}};
+        close};
+}
+
+
+export function replayModel(proofs:ModelProofs){
+    const templates=new Map(proofs.templates);
+    return buildModelBridge((_method,input:any,_origins,digest)=>{
+        if(input.method==='contract')return proofs.contract;
+        const template=digest===undefined?undefined:templates.get(digest);
+        if(!template)throw Error('Missing checked model template for this intent');
+        return template;
+    },proofs.implementationId,proofs.dialect);
 }

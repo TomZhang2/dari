@@ -7,7 +7,8 @@ export { buildOption, CHART_WIDTH, plotHeight } from '@local/dari-model';
 export { renderEchartsSvg } from '@local/dari-model';
 export { renderMarkdown } from '@local/dari-model';
 
-import { runService } from '@local/dari/service';
+import { parentPort, workerData } from 'node:worker_threads';
+import { createServiceHandler, runService } from '@local/dari/service';
 import { createIntegration } from '@local/dari-model';
 import { createKnowledge } from '@local/dari-model';
 import { installWorkMethods } from './work-methods.ts';
@@ -69,5 +70,56 @@ if (process.env.DARI_SERVICE === '1') {
   await runService(argv, custom ? undefined : async (flags) => {
     const options = JSON.parse(flags.options ?? '{}') as { model?: string; postgresEnv?: string };
     return createIntegration({ model: options.model, database: flags.database, postgresEnv: options.postgresEnv });
+  });
+}
+
+if (parentPort && workerData?.dariModelWorker === true) {
+  const port = parentPort;
+  const integration = await createIntegration({
+    model: workerData.model,
+    postgresEnv: workerData.postgresEnv,
+    checkOnly: true,
+  });
+  const handle = createServiceHandler(integration);
+  port.on('message', async ({id, request}) => {
+    try {
+      if (request.method !== 'check' && request.method !== 'inspect' && request.method !== 'prepare') throw Error('Invalid model worker method');
+      if (request.method === 'prepare') {
+        integration.bridge.startProofs();
+        try {
+          await createServiceHandler(integration)({...request, method: 'check'});
+          port.postMessage({id, result: integration.bridge.proofs()});
+        } finally {
+          integration.bridge.resetProofs();
+        }
+      } else {
+        port.postMessage({id, result: await handle(request)});
+      }
+    } catch (error) {
+      port.postMessage({id, error: error instanceof Error ? error.message : String(error)});
+    }
+  });
+}
+
+if (parentPort && workerData?.dariExecutionWorker === true) {
+  const port = parentPort;
+  port.on('message', async ({request}) => {
+    try {
+      const integration = await createIntegration({
+        proofs: request.proofs,
+        database: request.database,
+        postgresEnv: workerData.postgresEnv,
+      });
+      try {
+        const result = await createServiceHandler(integration)(request);
+        await integration.close();
+        port.postMessage({result});
+      } catch (error) {
+        await integration.close();
+        throw error;
+      }
+    } catch (error) {
+      port.postMessage({error: error instanceof Error ? error.message : String(error)});
+    }
   });
 }

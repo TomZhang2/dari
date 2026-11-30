@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {PluginWorker} from './plugin-worker.ts';
 import {readDariSource} from './source-file.ts';
 import {spawn,type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {createInterface} from 'node:readline';
@@ -7,7 +9,7 @@ import type {Knowledge} from './knowledge.ts';
 import type {AttachmentsService,ToolDefinition,ToolExec} from './host.ts';
 import type {TimeContext} from './time-context.ts';
 
-// The model proof and runtime service execute outside the agent process.
+
 export function createDariTools(options:{config:PluginConfig['dari'];knowledge:Knowledge;timeContext:TimeContext;attachments?:()=>AttachmentsService|undefined}){
  const workers=new Map<string,{child:ChildProcessWithoutNullStreams;request:(value:unknown)=>Promise<any>}>();
  const contexts=new Map<string,{now:string;epochMillis:number;timeZone:string|null}>();
@@ -38,16 +40,67 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   w={child,request:(value:any)=>new Promise((resolve,reject)=>{const id=++sequence;const timer=setTimeout(()=>{fail(Error('DARI request timed out'));stop();},65000);pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({...value,id})+'\n');})};
   workers.set(workerKey,w);return w;
  }
+ const models=new Map<string,PluginWorker>();
+ function modelRequest(entry:ReturnType<Knowledge['ensureWorkspace']>,request:unknown,signal?:AbortSignal){
+  if(!entry.settings.model)throw Error('DARI requires a model');
+  if(options.config?.service)return worker(entry.settings.dataFile??'',entry.settings.model).request(request);
+  signal?.throwIfAborted();
+  if(closed)throw Error('DARI tools disposed');
+  const key=JSON.stringify([entry.modelHash,options.config?.postgresEnv]);
+  let model=models.get(key);
+  if(!model){
+   if(models.size>=2){
+    const idle=[...models.values()].find(candidate=>candidate.idle);
+    if(!idle)throw Error('DARI model workers are busy');
+    idle.close();
+   }
+   model=new PluginWorker(entry.settings.model,options.config?.postgresEnv,()=>{
+    if(models.get(key)===model)models.delete(key);
+   });
+  }
+  models.delete(key);
+  models.set(key,model);
+  return model.request(request,signal);
+ }
+ const executionWorkers=new Map<number,PluginWorker>();
+ const submitQueues=new Map<string,Promise<unknown>>();
+ let pendingSubmits=0;
+ function submit(env:ReturnType<typeof environment>,request:{source:string;method:string},signal?:AbortSignal){
+  if(options.config?.service)return worker(env.entry.settings.dataFile??'',env.entry.settings.model).request(request);
+  signal?.throwIfAborted();
+  if(closed||pendingSubmits>=32)throw Error('DARI submit queue is unavailable');
+  pendingSubmits++;
+  const previous=submitQueues.get(env.key);
+  const task=(previous?.catch(()=>{})??Promise.resolve()).then(async()=>{
+   signal?.throwIfAborted();
+   const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source},signal);
+   signal?.throwIfAborted();
+   if(closed)throw Error('DARI tools disposed');
+   const lane=createHash('sha256').update(env.key).digest()[0]%2;
+   let executor=executionWorkers.get(lane);
+   if(!executor){
+    executor=new PluginWorker('',options.config?.postgresEnv,()=>{
+     if(executionWorkers.get(lane)===executor)executionWorkers.delete(lane);
+    },true);
+    executionWorkers.set(lane,executor);
+   }
+   return executor.request({...request,proofs,database:options.config?.postgresEnv?undefined:env.entry.settings.dataFile},signal);
+  }).finally(()=>{
+   pendingSubmits--;
+   if(submitQueues.get(env.key)===task)submitQueues.delete(env.key);
+  });
+  submitQueues.set(env.key,task);
+  return task;
+ }
  const output={schema:{type:'object',additionalProperties:true},render:(_args:unknown,value:any)=>[{type:'text',text:value.text}]};
  const source=(root:string,raw:unknown)=>readDariSource(root,raw,'DARI').text;
  function environment(exec:ToolExec){
   exec.signal?.throwIfAborted();const entry=options.knowledge.ensureWorkspace(exec);
-  if(!entry.settings.dataFile&&!options.config?.postgresEnv)throw Error('DARI requires the workspace dataFile');
   const session=exec.agent?.session;if(!session?.id)throw Error('DARI requires a session');
   const key=JSON.stringify([entry.root,session.id]);
   let context=contexts.get(key);
   if(!context){const epochMillis=Date.now(),zone=options.timeContext.zones.get(session);context={epochMillis,now:new Date(epochMillis).toISOString(),timeZone:zone?.kind==='resolved'?zone.timeZone:null};if(contexts.size>=128)contexts.delete(contexts.keys().next().value!);contexts.set(key,context);}
-  return {entry,key,context,host:worker(entry.settings.dataFile??'',entry.settings.model)};
+  return {entry,key,context};
  }
  const pathUsage='Pass the path of an existing .dari file inside the workspace in src_path. Relative and absolute paths are accepted. Example: { "src_path": "/path/of/source.dari" }.';
  const pathParameters={type:'object' as const,properties:{src_path:{type:'string' as const,description:pathUsage}},required:['src_path'],additionalProperties:false};
@@ -56,10 +109,19 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   parameters:pathParameters,output,
   async execute(args:{src_path:string},exec:ToolExec){
    if(Object.keys(args).some(k=>k!=='src_path'))throw Error('Only src_path is accepted');
+   exec.signal?.throwIfAborted();
+   if(method==='check'){
+    const entry=options.knowledge.ensureWorkspace(exec);
+    const result=await modelRequest(entry,{method,source:source(entry.root,args.src_path)},exec.signal);
+    exec.signal?.throwIfAborted();
+    return {text:'Succeed\n-------\n'+result.types.map((t:any)=>'- '+t.name+': '+t.type).join('\n')+(result.warnings?'\n\n'+result.warnings:'')};
+   }
    const env=environment(exec);
-   if(method==='resolve'&&env.entry.settings.requireRunApproval)throw Error('DARI execution is unavailable when requireRunApproval is enabled');
-   const result=await env.host.request({method,source:source(env.entry.root,args.src_path),context:env.context,contextContractId:'dari-context/v2'});exec.signal?.throwIfAborted();
-   if(method==='check')return {text:'Succeed\n-------\n'+result.types.map((t:any)=>'- '+t.name+': '+t.type).join('\n')+(result.warnings?'\n\n'+result.warnings:'')};
+   if(!env.entry.settings.dataFile&&!options.config?.postgresEnv)throw Error('DARI requires the workspace dataFile');
+   if(env.entry.settings.requireRunApproval)throw Error('DARI execution is unavailable when requireRunApproval is enabled');
+   const request={method,source:source(env.entry.root,args.src_path),context:env.context,contextContractId:'dari-context/v2'};
+   const result=await submit(env,request,exec.signal);
+   exec.signal?.throwIfAborted();
    if(typeof result.dataDocument!=='string'||typeof result.deliveryId!=='string')throw Error('DARI service must provide deliveryId and dataDocument');
    const links=new Map<string,string>(),fileUrls=new Map<string,string>(),artifacts=result.artifacts as Record<string,string>;
    const publish=async(name:string,content:string)=>{const attachments=options.attachments?.();if(!attachments)throw Error('Attachments service unavailable');const file=await attachments.saveFile({name,data:Buffer.from(content)});const path=attachments.fileHostPath(file);if(!path)throw Error('Attachment has no displayable path');fileUrls.set(name,pathToFileURL(path).href);links.set(name,encodeURI(path).replaceAll('(','%28').replaceAll(')','%29').replaceAll('#','%23').replaceAll('?','%3F'));};
@@ -80,6 +142,6 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
  }];
  return {tools,async infoContracts(points:any[],exec:ToolExec){
   exec.signal?.throwIfAborted();const entry=options.knowledge.ensureWorkspace(exec);
-  const result=await worker(entry.settings.dataFile??'',entry.settings.model).request({method:'inspect',input:points});exec.signal?.throwIfAborted();return result;
- },dispose(){closed=true;for(const {child}of workers.values()){child.stdin.end();const timer=setTimeout(()=>{if(child.pid)try{process.kill(-child.pid,'SIGTERM');}catch{}},2000);timer.unref();child.once('exit',()=>clearTimeout(timer));}workers.clear();contexts.clear();}};
+  const result=await modelRequest(entry,{method:'inspect',input:points},exec.signal);exec.signal?.throwIfAborted();return result;
+ },dispose(){closed=true;for(const model of models.values())model.close();for(const executor of executionWorkers.values())executor.close();for(const {child}of workers.values()){child.stdin.end();const timer=setTimeout(()=>{if(child.pid)try{process.kill(-child.pid,'SIGTERM');}catch{}},2000);timer.unref();child.once('exit',()=>clearTimeout(timer));}workers.clear();contexts.clear();}};
 }
