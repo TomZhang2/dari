@@ -35,15 +35,15 @@ importers:
 
   dsh-plugin-dari:
     dependencies:
+      '@js-temporal/polyfill':
+        specifier: 'catalog:'
+        version: 0.5.1
       '@local/dari-core':
         specifier: link:../../../packages/dari-core
         version: link:../../dari-core
       '@local/dari-model':
         specifier: link:../../../packages/dari-model
         version: link:../../dari-model
-      '@js-temporal/polyfill':
-        specifier: 'catalog:'
-        version: 0.5.1
       echarts:
         specifier: 'catalog:'
         version: 6.1.0
@@ -60,6 +60,18 @@ importers:
 
   dsh-plugin-dari-client:
     devDependencies:
+      tsdown:
+        specifier: 'catalog:'
+        version: 0.23.7(typescript@7.0.2)
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
+  dsh-plugin-exam:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
       tsdown:
         specifier: 'catalog:'
         version: 0.23.7(typescript@7.0.2)
