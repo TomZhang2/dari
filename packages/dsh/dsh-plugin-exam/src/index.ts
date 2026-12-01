@@ -3,7 +3,7 @@ import {isAbsolute, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createExamRuntime, sessionName, waitForItems} from './runtime.ts';
 import {runDecisions} from './decisions.ts';
-import {questionTools} from './questions.ts';
+import {taskPlan, type TaskFile} from './questions.ts';
 
 export const inject = ['tools', 'systemPrompt'];
 
@@ -11,22 +11,23 @@ const output = {
   schema: {type: 'object', additionalProperties: true},
   render: (_args, value) => [{type: 'text', text: JSON.stringify(value, null, 2)}],
 };
-const decision = {
-  type: 'object',
-  properties: {
-    kind: {enum: ['follow', 'unfollow', 'ask', 'submit', 'approve', 'ack']},
-    item: {type: 'string'},
-    question: {type: 'string'},
-    step: {type: 'integer', minimum: 1},
-    opening: {type: 'boolean'},
-    text: {type: 'string'},
-    decision: {enum: ['allow', 'reject']},
-    select: {type: 'string'},
-    answers: {type: 'object', additionalProperties: {type: 'string'}},
-  },
-  required: ['kind'],
-  additionalProperties: false,
-};
+const itemId = {type: 'string'};
+const decision = {oneOf: [
+  {type: 'object', properties: {kind: {const: 'Advance'}},
+    required: ['kind'], additionalProperties: false},
+  {type: 'object', properties: {
+    kind: {const: 'AnswerClarificationRequest'}, advance: {type: 'boolean'},
+    items: {type: 'array', minItems: 1, items: {
+      type: 'object', properties: {item_id: itemId, answers: {type: 'object', additionalProperties: {type: 'string'}}},
+      required: ['item_id', 'answers'], additionalProperties: false,
+    }},
+  }, required: ['kind', 'items'], additionalProperties: false},
+  {type: 'object', properties: {kind: {const: 'Approve'}, item_id: itemId, decision: {enum: ['Allow', 'Reject']}},
+    required: ['kind', 'item_id', 'decision'], additionalProperties: false},
+  ...['Follow', 'Unfollow'].map(kind => ({
+    type: 'object', properties: {kind: {const: kind}}, required: ['kind'], additionalProperties: false,
+  })),
+]};
 
 async function connect(target, signal) {
   const address = new URL(target);
@@ -108,14 +109,15 @@ export function apply(ctx) {
       '用 exam_connect 的对象键命名连接。kind 为 local-dsh-port 时填 port，工作区默认是部署目录下的 exam_ws。kind 为 dsh 时填 url，工作区默认是考官工作区下的 .exam-ws。',
       '用 exam_create_sessions 的对象键命名考生会话。每项填 connection，ws_rpath 默认是会话名。显式指定相同的相对路径可共用工作区。会话名在当前考官会话内唯一。',
       '用 exam_attach_sessions 接入已有会话，每项填 connection 和 session_id。exam_list_managed_sessions 查看管理中的会话。',
-      '用 exam_decide 的 items 提交决策，键是具名会话名，值是带 kind 的对象。ask 可用 opening: true 发定稿开场白，用 question 发题，用 step 发定稿追问，用 text 发自由消息。',
-      '省略 items 可等待下一批待办。每项回执的 session 是会话名，id 是待办 ID。submit、approve 和 ack 的 item 填该 ID。submit 可用 answers 按具体问题 ID 填写答案，approve 的 decision 填 allow 或 reject。',
-      '同一批决策并行投递。同一会话有多个澄清待办时，可用数组分别回答。完成待办可用 ack 确认，或在下一次 ask 中带上该待办 ID。',
-      '成功发题或回应后自动关注会话。用 unfollow 取消关注，用 follow 接收已有会话的后续待办。',
+      '创建或接入会话成功后即可用 exam_enqueue_tasks 追加任务，作答时也可追加到队尾，当前问继续作答。任务按数组顺序排列，path 相对于考官工作区，name 可以重复。_OPENING 通常放首位，文件全文作为一问。入队只追加，成功返回 sessions:[{session_name,queued}]，queued 是该会话的新增任务数。插件未设条数上限，可一次入队整卷。先解析全部文件再追加；追加阶段某会话失败时，其他会话可能已追加。',
+      '首次用 exam_decide({items:{s1:{kind:"Advance"}}}) 派发队列首项，有 _OPENING 就先派开场白。作答中和有阻塞待办时拒绝 Advance。收到 Completed 后推进一次，未收到新的 Completed 前勿再次推进。澄清或审批待办优先处理。decisions 中 progress 为 dispatched 表示已派发，为 finished 表示队列耗尽并自动取消关注。再次入队后直接用 Advance 派发并恢复关注。',
+      '按 pending 数组处理全部待办。session_name 是具名会话名，item_id 是待办 ID，kind 是 Completed、Clarification 或 Approval。context 记录从 0 开始的 task_index、task_id、从 0 开始的 question_number 和包含首问的 question_count，未绑定任务时可为 null。省略 items 表示等待，timeout 为 0–300 秒，默认 300。',
+      '多条澄清优先用一个 AnswerClarificationRequest，items 逐条填写 item_id 和按问题 ID 索引的 answers。普通澄清省略 advance 或传 false，可只回复部分待办。只有当前文件还有追问时，才可回答全部澄清并附 advance: true。C1–C5 无追问段，澄清省略 advance，完成后用 Advance 进入下一文件。',
+      '临时单题也用任务文件入队。手动 ask、submit、ack 已移除。先检查整个 pending，按会话汇总本轮所有可处理的待办，尽可能用一次 exam_decide 调用提交。重复处理后续回执，直到每个会话都返回 finished。暂时无待办时调用 exam_decide({}) 等待。',
+      '审批用 Approve，item_id 填审批待办 ID，decision 仅接受 Allow 或 Reject，区分大小写。Unfollow 取消关注，Follow 主动关注。',
     ].join('\n'),
   });
   const repository = fileURLToPath(new URL('../../../../../', import.meta.url));
-  const questions = questionTools(join(repository, 'exam'));
   type Connection = {runtime: ReturnType<typeof createExamRuntime>; base: string; workspaceDir: string};
   type Examiner = {connections: Map<string, Connection>; sessions: Map<string, string>};
   const examiners = new Map<string, Examiner>();
@@ -161,7 +163,7 @@ export function apply(ctx) {
       try {
         if (cwd && isLocal(connection.base)) await prepareLocalWorkspace(connection.workspaceDir, cwd);
         const result = await dispatch(connection, 'POST', attach ? '/attach' : '/new-session', name,
-          attach ? {sessionId: spec.session_id} : {cwd}, exec?.signal);
+          attach ? {sessionId: spec.session_id} : {cwd, title: name}, exec?.signal);
         return {name, connection: spec.connection, ...result};
       } catch (error) {
         state.sessions.delete(name);
@@ -241,24 +243,22 @@ export function apply(ctx) {
     },
   }, {
     name: 'exam_decide',
-    timeoutMs: 185_000,
-    description: '提交决策并等待受关注会话的待办。items 以具名会话名为键。同一会话的多条澄清可用数组，每条指定各自的 item ID。省略 items 表示等待。',
+    timeoutMs: 305_000,
+    description: '尽可能在一次调用中提交 pending 里所有可处理的待办，再等待下一批。items 以具名会话名为键。每个会话提交一个决定，多条澄清放入 AnswerClarificationRequest.items。省略 items 表示等待。',
     parameters: {
       type: 'object',
       properties: {
-        items: {type: 'object', additionalProperties: {anyOf: [decision, {type: 'array', items: decision, minItems: 1}]}},
-        timeout: {type: 'number', minimum: 0, maximum: 180},
+        items: {type: 'object', additionalProperties: decision},
+        timeout: {type: 'number', minimum: 0, maximum: 300},
       },
       additionalProperties: false,
     },
     output,
-    execute({items = {}, timeout = 180}, exec) {
-      if (!Number.isFinite(timeout) || timeout < 0 || timeout > 180) throw Error('timeout 须在 0 至 180 秒之间');
-      const decisions = Object.entries(items).flatMap(([session, value]) =>
-        (Array.isArray(value) ? value : [value]).map(({kind, ...fields}) => ({...fields, session, action: kind})));
+    execute({items = {}, timeout = 300}, exec) {
+      if (!Number.isFinite(timeout) || timeout < 0 || timeout > 300) throw Error('timeout 须在 0 至 300 秒之间');
       const state = examiner(exec);
       return runDecisions({
-        decisions, timeout, questions,
+        items, timeout,
         request(method, path, session, payload) {
           const connection = state.connections.get(state.sessions.get(session));
           if (!connection) throw Error('会话未接入：' + session);
@@ -280,6 +280,35 @@ export function apply(ctx) {
     parameters: sessionSchema('session_id', true),
     output,
     execute: (entries, exec) => manageSessions(entries, exec, true),
+  }, {
+    name: 'exam_enqueue_tasks',
+    description: '将任务按顺序追加到具名会话。path 相对于考官工作区，_OPENING 使用文件全文。',
+    parameters: {
+      type: 'object', minProperties: 1,
+      additionalProperties: {
+        type: 'array', minItems: 1,
+        items: {
+          type: 'object',
+          properties: {name: {type: 'string', minLength: 1}, path: {type: 'string', minLength: 1}},
+          required: ['name', 'path'],
+          additionalProperties: false,
+        },
+      },
+    },
+    output,
+    async execute(entries: Record<string, TaskFile[]>, exec) {
+      const state = examiner(exec);
+      const requests = Object.entries(entries).map(([session, tasks]) => {
+        const connection = state.connections.get(state.sessions.get(session));
+        if (!connection) throw Error('会话未接入：' + session);
+        return {session, connection, plan: taskPlan(exec?.agent?.session?.header?.cwd, tasks)};
+      });
+      const sessions = await Promise.all(requests.map(async ({session, connection, plan}) => ({
+        session_name: session,
+        ...await dispatch(connection, 'POST', '/enqueue-tasks', session, {plan}, exec?.signal),
+      })));
+      return {sessions};
+    },
   }, {
     name: 'exam_create_sessions',
     timeoutMs: 15_000,

@@ -60,6 +60,14 @@ function publicItem(item) {
 
 // ── 服务 ───────────────────────────────────────────────────────────────────────
 
+type PlannedQuestion = {
+  task_index: number;
+  task_id: string;
+  question_number: number;
+  question_count: number;
+  text: string;
+};
+
 function sessionHandler(state, cwd, loadState) {
   // 状态机：none → idle → running → pending → running → idle
   let sessionId = state.sessionId;
@@ -71,6 +79,16 @@ function sessionHandler(state, cwd, loadState) {
   let lastReply = '';
   let completed;
   let question = state.question ?? null;
+  let plan: PlannedQuestion[] = [];
+  let position = -1;
+  let queueFinished = false;
+  let advancing = false;
+  let context: Omit<PlannedQuestion, 'text'> | null = null;
+  let unconfirmedPrompt: string | undefined;
+  function questionContext(entry: PlannedQuestion) {
+    const {task_index, task_id, question_number, question_count} = entry;
+    return {task_index, task_id, question_number, question_count};
+  }
   const answering = new Set();
   let lastReconcile = -Infinity;
   let reconciliation;
@@ -110,7 +128,7 @@ function sessionHandler(state, cwd, loadState) {
     if (!details) return;
     const existing = pendingInputs.find(item => item.eventId === value.eventId);
     if (existing) Object.assign(existing, details, { clientId: socket.clientId });
-    else pendingInputs.push({ ...details, eventId: value.eventId, clientId: socket.clientId });
+    else pendingInputs.push({ ...details, context, eventId: value.eventId, clientId: socket.clientId });
     inputRevision += 1;
     recovering = false;
     phase = 'pending';
@@ -153,7 +171,7 @@ function sessionHandler(state, cwd, loadState) {
         recovering = false;
         phase = 'idle';
         lastReply = result.output.records.map(record => textOf(record.event)).find(Boolean) ?? '';
-        if (seqAtTurnStart >= 0 && state.acknowledged !== JSON.stringify([sessionId, seqAtTurnStart])) completed = {kind: 'completed', id: JSON.stringify([sessionId, seqAtTurnStart]), reply: lastReply};
+        if (seqAtTurnStart >= 0 && state.acknowledged !== JSON.stringify([sessionId, seqAtTurnStart])) completed = {kind: 'completed', id: JSON.stringify([sessionId, seqAtTurnStart]), reply: lastReply, context};
       } else if (result.reason === 'input-required' && !pendingInputs.length) {
         recovering = true;
         ws?.close();
@@ -189,62 +207,47 @@ function sessionHandler(state, cwd, loadState) {
     }
   }
 
-  const answerPending = async (item, text, select, byQuestion) => {
+  const answerPending = async (item, byQuestion, next?: PlannedQuestion) => {
     if (!item) throw new Error('当前没有待澄清的问题');
     const currentGeneration = generation;
     const { eventId, clientId, questions } = item;
-    const labelsOf = (q) => (q.options ?? []).map((o) => o.label ?? String(o));
-    const pick = (q, choice) => {
-      const labels = labelsOf(q);
-      const picked = String(choice).split(/[,，]/).map((s) => s.trim()).filter(Boolean).map((part) => {
-        const hit = /^\d+$/.test(part) ? labels[Number(part) - 1] : labels.find((l) => l === part) ?? labels.find((l) => l.includes(part));
-        if (!hit) throw new Error(`没有匹配的选项：${part}；可选 ${labels.join(' / ')}`);
-        return hit;
+    const answers = questions.map(q => ({id: q.id, selected: [], custom: byQuestion[q.id]}));
+    if (next) {
+      const last = answers.at(-1);
+      last.custom = [last.custom, next.text].filter(Boolean).join('\n\n');
+    }
+    const previousContext = context;
+    const nextContext = next && questionContext(next);
+    if (next) context = nextContext;
+    try {
+      const res = await fetch(`${loadState().base}/api/$events/result`, {
+        signal: AbortSignal.timeout(5000),
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: loadState().cookie ?? '' },
+        body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: '$events/result', payload: { args: { clientId, eventId, outcome: { kind: 'result', value: { answers } } } } }),
       });
-      if (!q.multiSelect && picked.length > 1) throw new Error(`该问题只能选一个：${labels.join(' / ')}`);
-      return picked;
-    };
-    // 多问题：--select / 文本用分号按问题顺序分段；只有一个问题时整段不拆。
-    const partsOf = (value) => {
-      const raw = String(value ?? '');
-      if (questions.length <= 1) return [raw];
-      return raw.split(/[;；]/).map((s) => s.trim());
-    };
-    let answers;
-    if (byQuestion !== undefined) {
-      if (!byQuestion || typeof byQuestion !== 'object' || Array.isArray(byQuestion) ||
-          Object.keys(byQuestion).length !== questions.length ||
-          questions.some(q => !Object.hasOwn(byQuestion, q.id) || typeof byQuestion[q.id] !== 'string')) {
-        throw Error('answers 必须按问题 ID 为待办中的每个问题提供文本');
+      const raw = await res.text().catch(() => '');
+      let body;
+      try { body = JSON.parse(raw); } catch { body = undefined; }
+      if (!res.ok || body?.result?.ok !== true) {
+        throw new Error(`回答未被接受（HTTP ${res.status}）：${(body?.result?.error?.message ?? raw).slice(0, 200)}`);
       }
-      answers = questions.map(q => ({id: q.id, selected: [], custom: byQuestion[q.id]}));
-    } else {
-      const parts = select !== undefined ? partsOf(select) : partsOf(text);
-      if (parts.length > questions.length) throw new Error(`给了 ${parts.length} 段，本轮只有 ${questions.length} 个问题`);
-      answers = questions.map((q, index) => {
-        const part = parts[index];
-        if (select !== undefined) return { id: q.id, selected: part ? pick(q, part) : [] };
-        return { id: q.id, selected: [], custom: part ?? '' };
-      });
+      const index = pendingInputs.indexOf(item);
+      if (currentGeneration !== generation) throw Error('会话已更换');
+      if (index >= 0) pendingInputs.splice(index, 1);
+      offered.delete(item.kind);
+      lastReconcile = -Infinity;
+      phase = pendingInputs.length ? 'pending' : 'running';
+      if (next) position += 1;
+    } catch (error) {
+      if (next) {
+        for (const pending of pendingInputs) {
+          if (pending.context === nextContext) pending.context = previousContext;
+        }
+        context = previousContext;
+      }
+      throw error;
     }
-    const res = await fetch(`${loadState().base}/api/$events/result`, {
-      signal: AbortSignal.timeout(5000),
-      method: 'POST',
-      headers: { 'content-type': 'application/json', cookie: loadState().cookie ?? '' },
-      body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: '$events/result', payload: { args: { clientId, eventId, outcome: { kind: 'result', value: { answers } } } } }),
-    });
-    const raw = await res.text().catch(() => '');
-    let body;
-    try { body = JSON.parse(raw); } catch { body = undefined; }
-    if (!res.ok || body?.result?.ok !== true) {
-      throw new Error(`回答未被接受（HTTP ${res.status}）：${(body?.result?.error?.message ?? raw).slice(0, 200)}`);
-    }
-    const index = pendingInputs.indexOf(item);
-    if (currentGeneration !== generation) throw Error('会话已更换');
-    if (index >= 0) pendingInputs.splice(index, 1);
-    offered.delete(item.kind);
-    lastReconcile = -Infinity;
-    phase = pendingInputs.some((i) => i.kind === 'question') ? 'pending' : 'running';
   };
 
   // 审批结论就是宿主 answerer 的返回值：把字符串作为事件结果回投。
@@ -281,7 +284,7 @@ function sessionHandler(state, cwd, loadState) {
       return pending.map(item => {
         if (!presented.has(item.kind)) offered.set(item.kind, item.eventId);
         presented.add(item.kind);
-        return {...publicItem(item), id: String(item.eventId), question};
+        return {...publicItem(item), id: String(item.eventId), question, context: item.context ?? null};
       });
     }
     if (completed) return [{...completed, question}];
@@ -301,19 +304,87 @@ function sessionHandler(state, cwd, loadState) {
   }
 
   let creating = false;
-  const handle = async (method: string, path: string, payload = {}) => {
+  function deliverPrompt(requestId: string, text: string) {
+    return rpc(loadState(), 'session/prompt', {
+      requestId, sessionId, mode: 'queue', content: [{type: 'text', text}], clientTimeZone: 'Asia/Shanghai',
+    }, AbortSignal.timeout(5000));
+  }
+
+  const handle = async (method: string, path: string, payload: {itemId?: string | null; items?: {item_id: string; answers: Record<string, string>}[]; advance?: boolean; [key: string]: unknown} = {}) => {
     const send = (code, body) => ({code, body});
     const read = callback => callback(payload);
     const finish = async (defer, timeoutSeconds) => send(200, defer
       ? {status: 'accepted'}
       : await waitSettled(Math.max(5, Number(timeoutSeconds ?? 180)) * 1000));
 
-    if (method === 'POST' && path === '/ack') {
-      return read(({itemId}) => {
-        if (!completed || itemId !== completed.id) return send(409, {error: '完成待办已失效'});
+    if (method === 'POST' && path === '/enqueue-tasks') {
+      const additions = payload.plan as PlannedQuestion[];
+      const offset = (plan.at(-1)?.task_index ?? -1) + 1;
+      plan.push(...additions.map(entry => ({...entry, task_index: offset + entry.task_index})));
+      return send(200, {queued: additions.filter(entry => entry.question_number === 0).length});
+    }
+
+    if (method === 'POST' && path === '/advance') {
+      if (!plan.length) return send(409, {error: '会话没有任务清单'});
+      if (advancing || sendingPrompt || answering.size) return send(409, {error: '会话正在处理决策'});
+      if (!unconfirmedPrompt && (pendingInputs.length || phase !== 'idle' || (position >= 0 && !completed && !queueFinished))) {
+        return send(409, {error: '当前轮次尚未完成'});
+      }
+      const next = plan[position + 1];
+      if (!next) {
         completed = undefined;
+        queueFinished = true;
+        return send(200, {status: 'accepted', progress: {progress: 'finished'}});
+      }
+
+      advancing = true;
+      const requestId = unconfirmedPrompt ?? randomUUID();
+      try {
+        const reply = await handle('POST', '/ask', {
+          defer: true, requestId, text: next.text,
+          questionId: next.task_id, nextContext: questionContext(next),
+        });
+        if (reply.code >= 400) return reply;
+        position += 1;
+        queueFinished = false;
+        return send(200, {status: 'accepted', progress: {progress: 'dispatched', context}});
+      } finally {
+        advancing = false;
+      }
+    }
+
+    if (method === 'POST' && path === '/clarify') {
+      const {items, advance} = payload;
+      if (advancing || answering.size) return send(409, {error: '会话正在处理决策'});
+      const ids = Array.isArray(items) ? items.map(entry => entry.item_id) : [];
+      if (!ids.length || new Set(ids).size !== ids.length ||
+          ids.some(id => !pendingInputs.some(item => item.kind === 'question' && String(item.eventId) === id))) {
+        return send(409, {error: '请使用不同的有效澄清待办 ID'});
+      }
+      for (const entry of items) {
+        const pending = pendingInputs.find(item => String(item.eventId) === entry.item_id);
+        if (!entry.answers || Object.keys(entry.answers).length !== pending.questions.length ||
+            pending.questions.some(question => !Object.hasOwn(entry.answers, question.id) ||
+              typeof entry.answers[question.id] !== 'string')) {
+          return send(400, {error: 'answers 须包含该待办下每个问题的文本答案'});
+        }
+      }
+      const next = advance === true ? plan[position + 1] : undefined;
+      if (advance === true && (!next || next.task_index !== plan[position]?.task_index || pendingInputs.length !== items.length)) {
+        return send(409, {error: '续问须回答当前全部待办，且任务还有下一问'});
+      }
+      advancing = true;
+      try {
+        for (const [index, entry] of items.entries()) {
+          await answer('question', entry.item_id, item =>
+            answerPending(item, entry.answers, index === items.length - 1 ? next : undefined));
+        }
         return send(200, {status: 'accepted'});
-      });
+      } catch (error) {
+        return send(409, {error: String(error?.message ?? error)});
+      } finally {
+        advancing = false;
+      }
     }
 
     if (method === 'GET' && path === '/state') return send(200, { sessionId: sessionId ?? null, cwd, phase, pending: pendingInputs.map(publicItem) });
@@ -329,7 +400,7 @@ function sessionHandler(state, cwd, loadState) {
     }
 
     if (method === 'POST' && path === '/new-session') {
-      return read(async ({ cwd: requestedCwd }) => {
+      return read(async ({ cwd: requestedCwd, title }) => {
         if (creating) return send(409, {error: '正在创建会话'});
         creating = true;
         try {
@@ -341,8 +412,17 @@ function sessionHandler(state, cwd, loadState) {
           generation += 1;                        // 旧一轮的等待一并作废
           offered.clear();
           pendingInputs.length = 0; phase = 'idle'; seqAtTurnStart = -1; lastReply = '';
-          completed = undefined; question = null;
+          completed = undefined; question = null; context = null;
+          plan = []; position = -1; queueFinished = false; unconfirmedPrompt = undefined;
           recovering = false; lastReconcile = -Infinity;
+          if (title) {
+            try {
+              const renamed = await rpc(loadState(), 'session/rename', {sessionId, title}, AbortSignal.timeout(5000));
+              return send(200, {sessionId, cwd, title: renamed.title});
+            } catch (error) {
+              return send(200, {sessionId, cwd, title_error: String(error?.message ?? error)});
+            }
+          }
           return send(200, { sessionId, cwd });
         } catch (error) { return send(409, { error: String(error?.message ?? error) }); }
         finally { creating = false; }
@@ -350,9 +430,20 @@ function sessionHandler(state, cwd, loadState) {
     }
 
     if (method === 'POST' && path === '/ask') {
-      return read(async ({ text, timeoutSeconds, defer, itemId, questionId }) => {
+      return read(async ({ text, timeoutSeconds, defer, questionId, requestId, nextContext }) => {
         try {
           if (!sessionId) throw new Error('还没有会话；先 new-session');
+          if (unconfirmedPrompt) {
+            if (requestId !== unconfirmedPrompt || sendingPrompt) throw Error('请重试上一次 Advance');
+            sendingPrompt = true;
+            try {
+              await deliverPrompt(requestId, text);
+              unconfirmedPrompt = undefined;
+              return await finish(defer, timeoutSeconds);
+            } finally {
+              sendingPrompt = false;
+            }
+          }
           const previousGeneration = generation;
           if (phase === 'running' && !pendingInputs.length && !sendingPrompt) await reconcile(1000);
           if (previousGeneration !== generation) throw Error('会话或轮次已更换');
@@ -363,7 +454,8 @@ function sessionHandler(state, cwd, loadState) {
             throw new Error(`当前不能发问（${blocked}）`);
           }
           if (!text?.trim()) throw new Error('ask 需要文本');
-          if (itemId !== undefined && itemId !== completed?.id) throw Error('完成待办已失效');
+          if (plan.length && (position >= 0 || advancing) && !requestId) throw Error('任务清单须通过 Advance 推进');
+          const previous = {completed, question, context, seqAtTurnStart, lastReply, phase};
           const currentGeneration = ++generation;
           const target = sessionId;
           sendingPrompt = true;
@@ -376,37 +468,25 @@ function sessionHandler(state, cwd, loadState) {
             }
             completed = undefined;
             question = questionId ?? text.match(/^任务 ([A-Z0-9]+-\d+)：/)?.[1] ?? null;
+            context = nextContext ?? null;
             seqAtTurnStart = view.cursor;
             phase = 'running';
             lastReply = '';
             lastReconcile = -Infinity;
-            await rpc(loadState(), 'session/prompt', { requestId: randomUUID(), sessionId: target, mode: 'queue', content: [{ type: 'text', text }], clientTimeZone: 'Asia/Shanghai' }, AbortSignal.timeout(5000));
+            if (requestId) unconfirmedPrompt = requestId;
+            await deliverPrompt(requestId ?? randomUUID(), text);
+            unconfirmedPrompt = undefined;
             if (currentGeneration !== generation) throw Error('会话已更换');
+          } catch (error) {
+            if (currentGeneration === generation && !unconfirmedPrompt) {
+              ({completed, question, context, seqAtTurnStart, lastReply, phase} = previous);
+            }
+            throw error;
           } finally {
             sendingPrompt = false;
           }
           return await finish(defer, timeoutSeconds);
         } catch (error) { return send(409, { error: String(error?.message ?? error) }); }
-      });
-    }
-
-    if (method === 'POST' && path === '/submit') {
-      return read(async ({ text, select, answers, timeoutSeconds, defer, itemId }) => {
-        try {
-          if (!pendingInputs.some((i) => i.kind === 'question')) {
-            const blocked = pendingInputs.some((i) => i.kind === 'approval') ? '等待审批' : phase === 'running' ? '考生作答中' : '等待发问';
-            throw new Error(`当前没有待澄清的问题（${blocked}）`);
-          }
-          await answer('question', itemId, item => answerPending(item, text ?? '', select, answers));
-          return await finish(defer, timeoutSeconds);
-        } catch (error) { return send(409, { error: String(error?.message ?? error) }); }
-      });
-    }
-
-    if (method === 'POST' && path === '/wait') {
-      return read(async ({ timeoutSeconds }) => {
-        try { return send(200, await waitSettled(Math.max(5, Number(timeoutSeconds ?? 180)) * 1000)); }
-        catch (error) { return send(500, { error: String(error?.message ?? error) }); }
       });
     }
 
@@ -483,7 +563,8 @@ export function createExamRuntime({defaultCwd, loadState}: {
       const session = getSession(name, method === 'POST' && request === '/new-session');
       const reply = await session.handle(method, url.pathname, payload);
       if (method === 'POST' && payload.defer === true && reply.body.status === 'accepted') {
-        followed.add(name);
+        if (reply.body.progress?.progress === 'finished') followed.delete(name);
+        else followed.add(name);
       }
       return reply;
     } catch (error) {
@@ -508,6 +589,16 @@ export function createExamRuntime({defaultCwd, loadState}: {
 }
 
 export async function waitForItems(timeout: number, snapshot, signal?: AbortSignal) {
+  const response = items => ({
+    status: 'item',
+    pending: items.map(({session, id, kind, ...item}) => ({
+      ...item, kind: {completed: 'Completed', question: 'Clarification', approval: 'Approval'}[kind],
+      session_name: session, item_id: id,
+    })),
+  });
+  const initial = snapshot();
+  if (signal?.aborted) return {status: 'idle', pending: []};
+  if (initial.items.length) return response(initial.items);
   const deadline = performance.now() + timeout * 1000;
   const seen = new Set();
   let debounceLimit;
@@ -525,14 +616,14 @@ export async function waitForItems(timeout: number, snapshot, signal?: AbortSign
         }
       }
       const returnAt = Math.min(quietUntil, debounceLimit);
-      if (now >= returnAt) return {status: 'item', item: items[0], items};
+      if (now >= returnAt || now >= deadline) return response(items);
       await sleep(Math.min(100, returnAt - now));
     } else {
-      if (!active || now >= deadline) return {status: 'idle'};
+      if (!active || now >= deadline) return {status: 'idle', pending: []};
       debounceLimit = undefined;
       seen.clear();
       await sleep(Math.min(100, deadline - now));
     }
   }
-  return {status: 'idle'};
+  return {status: 'idle', pending: []};
 }
