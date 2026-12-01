@@ -41,6 +41,7 @@ export type QueryOperation =
     {kind:'project';value:QueryExprType} |
     {kind:'order_by';terms:{direction:'Asc'|'Desc';value:QueryExprType}[]} |
     {kind:'take';count:number} |
+    {kind:'count_distinct';column:string} |
     {kind:'take_opt'};
 // This is the dependent query type passed to the model's semantic checker.
 export type IntentType = {kind:'query';nodes:NodeType[];root:number;branches?:IntentType[];pair?:{left:number;right:number};steps:(QueryOperation&{id:string})[]};
@@ -120,6 +121,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
                 case 'group_by_identity':body={node:intent.nodes[step.node].id};break;
                 case 'take':body={count:step.count};break;
+                case 'count_distinct':body={column:step.column};break;
                 case 'take_opt':body={};break;
                 case 'pivot':body=step.options;break;
                 default:throw Error('Unsupported model operation '+(step as {kind:string}).kind);

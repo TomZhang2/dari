@@ -725,6 +725,10 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    }else if(step.name==='take_opt'){
     if(step.args.length)err(step,'take_opt accepts no arguments');
     steps.push({kind:'take_opt'});
+   }else if(step.name==='count_distinct'){
+    const [value]=step.args;
+    if(step.args.length!==1||value.k!=='ref'||value.path.length!==2||value.path[0]!=='out'||steps.at(-1)?.kind!=='project'||pair||branches||step!==n.steps.at(-1))err(step,'Remote count_distinct requires a projected column and must end the query');
+    steps.push({kind:'count_distinct',column:value.path[1]});
    }else if(step.name==='take'||step.name==='top'){
     if(step.args.length!==1||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_RESULT_ROWS)err(step,step.name+' requires a static integer 1..500');
     steps.push({kind:'take',count:step.args[0].value});
@@ -1045,7 +1049,9 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    const expectedFields=projection?.kind==='project'&&projection.value.kind==='record'?Object.entries(projection.value.fields):[];
    const actualFields=Object.entries(shape.element.fields??{});
    const presence=modelPresence(intent.root,intent.pair,intent.steps,intent.nodes.length);
-   if(!intent.branches&&(shape.element.kind!=='schema'||actualFields.length!==expectedFields.length||expectedFields.some(([name,value],i)=>(()=>{const nonnull=value.kind==='call'&&value.name==='not_none',member=nonnull&&value.kind==='call'?value.args[0]:value;if(member.kind!=='member'&&member.kind!=='utc_bucket'&&member.kind!=='calendar_bucket'&&member.kind!=='to_datetime_utc')return true;const base=member.kind==='utc_bucket'||member.kind==='calendar_bucket'||member.kind==='to_datetime_utc'?(member.member.type.kind==='option'?optional(scalar('DateTimeUtc')):scalar('DateTimeUtc')):member.member.type;const expected=nonnull?present(base):member.member.kind==='dimension'&&presence.get(member.node)?optional(base):base;return actualFields[i]?.[0]!==name||!same(actualFields[i][1],expected);})())))err(d,'Model result Schema does not match the authored projection names, business types and nullability');
+   const distinctCount=intent.steps.at(-1)?.kind==='count_distinct';
+   if(distinctCount&&(shape.container!=='table'||shape.maxRows!==1||actualFields.length!==1||actualFields[0][0]!=='count'||!same(actualFields[0][1],scalar('Int'))))err(d,'Model result must be a single count column');
+   if(!distinctCount&&!intent.branches&&(shape.element.kind!=='schema'||actualFields.length!==expectedFields.length||expectedFields.some(([name,value],i)=>(()=>{const nonnull=value.kind==='call'&&value.name==='not_none',member=nonnull&&value.kind==='call'?value.args[0]:value;if(member.kind!=='member'&&member.kind!=='utc_bucket'&&member.kind!=='calendar_bucket'&&member.kind!=='to_datetime_utc')return true;const base=member.kind==='utc_bucket'||member.kind==='calendar_bucket'||member.kind==='to_datetime_utc'?(member.member.type.kind==='option'?optional(scalar('DateTimeUtc')):scalar('DateTimeUtc')):member.member.type;const expected=nonnull?present(base):member.member.kind==='dimension'&&presence.get(member.node)?optional(base):base;return actualFields[i]?.[0]!==name||!same(actualFields[i][1],expected);})())))err(d,'Model result Schema does not match the authored projection names, business types and nullability');
    for(const b of d.value.editorBindings??[]){
     const node=intent.nodes[d.value.bindings.findIndex((v:Node)=>v.name===b.path[0])];
     const type=b.path[0]==='out'?shape.element:node?{kind:'schema',fields:Object.fromEntries(Object.entries(node.dataset.members).map(([key,m])=>[key,m.type]))} as Type:undefined;
