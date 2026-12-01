@@ -60,6 +60,17 @@ const bool=(n:Node,t:Type)=>{
  err(n,'Predicate requires Bool; got '+show(t),nullable?{code:'nullable-predicate',reason:'可空比较或计算可能返回空值，条件需要明确的 True 或 False',suggestion:'仅当空值应表示不满足时，使用 '+(hint?'unwrap_or!('+hint+', False)':'unwrap_or! 为该条件指定 False 默认值')+'；若空值应让条件成立，可选择 True 或单独表达空值条件'}:{code:'predicate-type',reason:'条件必须是 Bool；数值、文本和可选行没有隐式真假转换',suggestion:'数值或文本请显式比较；可空值使用 is_some/is_none；可选行在 tree! 中使用 if let Some 解构'});
 };
 const compatible=(a:Type,b:Type):boolean=>same(a,b)||a.kind==='option'&&(b.name==='None'||compatible(a.inner!,b))||a.name==='Float'&&b.name==='Int';
+function numericNewtypeConstructor(target:Type,input:Type):string|undefined {
+ if(target.kind==='nominal'&&!target.codec?.variants&&target.inner?.kind==='scalar'&&
+  input.kind==='scalar'&&['Int','Float'].includes(input.name??'')&&
+  ['Int','Float'].includes(target.inner.name??'')&&compatible(target.inner,input))return target.name;
+}
+function comparisonSuggestion(left:Type,right:Type):string {
+ const constructor=numericNewtypeConstructor(present(left),present(right))??
+  numericNewtypeConstructor(present(right),present(left));
+ return constructor?'用 '+constructor+'(...) 显式构造同一业务类型的比较值':'比较同一业务类型的值；时间表示不同则先显式转换到同一时间类型';
+}
+
 function modelPresence(root:number,pair:IntentType['pair'],steps:QueryOperation[],nodeCount:number,causes?:Map<number,RelationSymbol>):Map<number,boolean>{
  const presence=new Map<number,boolean>([[root,false]]);
  if(pair)presence.set(pair.right,false);
@@ -363,7 +374,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   if(n.k==='binary'){
    const [a,b]=settle([n.left,n.right],(v:Node)=>infer(v,env,aggregate,groupKeys)),nullable=a.kind==='option'||b.kind==='option';const x=present(a),y=present(b);
    if(['&&','||'].includes(n.op)){bool(n.left,a);bool(n.right,b);return scalar('Bool');}
-   if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!same(x,y)&&!(['Int','Float'].includes(x.name??'')&&['Int','Float'].includes(y.name??'')))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'两侧没有兼容的业务类型，不能只根据存储都是数字或字符串来比较',suggestion:'比较同一业务类型的值；时间表示不同则先显式转换到同一时间类型'});const t=scalar('Bool');return nullable?optional(t):t;}
+   if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!same(x,y)&&!(['Int','Float'].includes(x.name??'')&&['Int','Float'].includes(y.name??'')))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'两侧没有兼容的业务类型，不能只根据存储都是数字或字符串来比较',suggestion:comparisonSuggestion(a,b)});const t=scalar('Bool');return nullable?optional(t):t;}
    if(semantic(a)==='EpochMillis'||semantic(b)==='EpochMillis'){
     const left=semantic(a)==='EpochMillis',right=semantic(b)==='EpochMillis';
     const result=left&&right&&n.op==='-'?scalar('Int'):left&&y.name==='Int'&&['+','-'].includes(n.op)||right&&x.name==='Int'&&n.op==='+'?scalar('EpochMillis'):undefined;
@@ -511,7 +522,26 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   const joined=n.start.k==='combine'&&['join','left_join','semi_join','anti_join'].includes(n.start.name);
   const names:string[]=n.start.k==='ref'?n.start.path:n.start.k==='combine'?n.start.inputs.map((v:Node)=>v.path[0]):err(n.start,'Internal plan requires a source or a binary relation node');
   if(new Set(names).size!==names.length||(setOp?names.length<2:names.length!==(joined?2:1)))err(n.start,'Use distinct source aliases; joins require two sources and set operations at least two');
-  if(setOp){const first=aliases.get(names[0]);if(!first)err(n.start,'Unknown set source '+names[0]);settle(names.slice(1),name=>{const other=aliases.get(name);if(!other)err(n.start,'Unknown set source '+name);const left=first!.type.fields!,right=other!.type.fields!;const differences=[...new Set([...Object.keys(left),...Object.keys(right)])].filter(key=>!left[key]||!right[key]||!same(left[key],right[key]));if(differences.length)err(n.start,'Set inputs must have the same named Schema and business types; '+differences.slice(0,8).map(key=>key+': '+names[0]+' = '+(left[key]?show(left[key]):'missing')+', '+name+' = '+(right[key]?show(right[key]):'missing')).join('; '));});}
+  const setFields:Record<string,Type>={};
+  if(setOp){
+   const [first,...rest]=names.map(name=>aliases.get(name)??err(n.start,'Unknown set source '+name));
+   const left=first.type.fields!;
+   settle(rest.map((other,index)=>({other,index})),({other,index})=>{
+    const right=other.type.fields!;
+    const differences=[...new Set([...Object.keys(left),...Object.keys(right)])]
+     .filter(key=>!left[key]||!right[key]||!same(present(left[key]),present(right[key])));
+    if(differences.length)err(n.start,'Set inputs must have the same named Schema and business types; '+
+     differences.slice(0,8).map(key=>key+': '+names[0]+' = '+(left[key]?show(left[key]):'missing')+
+      ', '+names[index+1]+' = '+(right[key]?show(right[key]):'missing')).join('; '));
+   });
+   for(const [name,type] of Object.entries(left)){
+    const nullable=type.kind==='option';
+    const otherNullable=rest.map(other=>other.type.fields![name].kind==='option');
+    const outputNullable=setOp==='EXCEPT'?nullable:setOp==='INTERSECT'
+     ?nullable&&otherNullable.every(Boolean):nullable||otherNullable.some(Boolean);
+    setFields[name]=outputNullable?optional(present(type)):present(type);
+   }
+  }
   const nullableFields=(t:Type):Type=>t.kind==='schema'?{...t,fields:Object.fromEntries(Object.entries(t.fields!).map(([key,value])=>[key,nullableFields(value)]))}:optional(t);
   const scope:Record<string,Type>={},predicateScope:Record<string,Type>={},refs:Record<string,string>={},fields:Record<string,Type>={};
   const sources=names.map((alias,i)=>{
@@ -539,8 +569,8 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   if(existsMode)delete scope[names[1]];
   const bounds=sources.map(s=>p.bindings.get(s.binding)!.result?.maxRows);
   const maxRows=existsMode||setOp==='EXCEPT'||setOp==='INTERSECT'?bounds[0]:bounds.every(b=>b!==undefined)?setOp?bounds.reduce<number>((v,b)=>v+b!,0):bounds.reduce<number>((v,b,i)=>v*(sources[i].nullable?Math.max(1,b!):b!),1):undefined;
-  const element:Type={kind:'schema',fields};
-  let plan:Plan={id:id++,kind:setOp?'set':'source',result:{element,container:'table',maxRows,ordering:joined||setOp?[]:sources[0].ordering},scope:setOp?{out:element}:scope,refs:setOp?Object.fromEntries(Object.keys(fields).map(k=>['out.'+k,k])):refs,sources,join:joined?n.start.condition:undefined,setOp,existsMode};
+  const element:Type={kind:'schema',fields:setOp?setFields:fields};
+  let plan:Plan={id:id++,kind:setOp?'set':'source',result:{element,container:'table',maxRows,ordering:joined||setOp?[]:sources[0].ordering},scope:setOp?{out:element}:scope,refs:setOp?Object.fromEntries(Object.keys(setFields).map(k=>['out.'+k,k])):refs,sources,join:joined?n.start.condition:undefined,setOp,existsMode};
   function orderKeys(ordering:Ordering[],schema:Type,stage:number):Ordering[]{
    return ordering.map((o,i)=>{let key='_dari_'+stage+'_order_'+i;while(Object.hasOwn(schema.fields!,key))key+='_';return {key,direction:o.direction};});
   }
@@ -730,8 +760,14 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
      }
     }
     const left=expression(value.left),right=expression(value.right);
-    const exprType=(e:QueryExprType)=>e.kind==='member'?present(e.member.type):e.kind==='parameter'||e.kind==='literal'?present(e.type):undefined;
+    const exprType=(e:QueryExprType)=>e.kind==='member'?present(e.member.type):e.kind==='parameter'||e.kind==='literal'?present(e.type):e.kind==='unary'&&e.op==='-'?exprType(e.value):undefined;
     const a=exprType(left),b=exprType(right);
+    if(a&&b&&['==','!=','<','>','<=','>='].includes(value.op)&&
+     (numericNewtypeConstructor(a,b)||numericNewtypeConstructor(b,a))){
+     err(value,'Cannot compare '+show(a)+' and '+show(b),{
+      code:'incompatible-comparison',suggestion:comparisonSuggestion(a,b)
+     });
+    }
     if(a&&b&&(a.codec?.variants||b.codec?.variants)&&!same(a,b))err(value,'Semantic comparison requires the same business type; got '+show(a)+' and '+show(b));
     return {kind:'binary',op:value.op,left,right};
    }

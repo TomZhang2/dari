@@ -46,11 +46,11 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
     }
     lines.push('};');
   }else if(item.kind==='Type'){
-    const representation=typeof facts.representation==='string'?facts.representation.replace(/^types\//,''):undefined;
+    const representation=typeof facts.representation==='string'?facts.representation.replace(/^types\//,'').replace(/^Newtype\(([^()]+)\)$/,'$1'):undefined;
     if(representation&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(representation)){
       lines.push('type '+name+' = struct('+representation+');');
     }else lines.push('# Value type '+name);
-    const unit=facts.unit??c.presentation?.suffix;
+    const unit=(typeof facts.unit==='string'?facts.unit:facts.unit?.symbol)??c.presentation?.suffix;
     if(typeof unit==='string'&&unit)lines.push('# unit = '+singleLine(unit));
   }else if(item.kind==='Value'){
     lines.push('# '+name+': '+c.type);

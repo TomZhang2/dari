@@ -22,3 +22,21 @@ assert.throws(()=>compile(input+'a |> project({id:a.id}) |> order_by(asc(out.id)
 assert.throws(()=>compile(input+'a |> join(b,a.id==b.id) |> order_by(asc(a.id)) |> top(1)'),/projected relation/);
 assert.deepEqual(run(input+'let out=a |> project({id:a.id});out |> order_by(asc(out.id)) |> top(1)'),[{id:'a'}]);
 db.close();console.log('Pipeline relations: all binary operators, chained joins/sets, qualified predicates, explicit output bindings and removed entries passed');
+
+{
+ const db=new DatabaseSync(':memory:');
+ try {
+  db.exec("CREATE TABLE nullable_items(name TEXT); INSERT INTO nullable_items VALUES ('A'),(NULL)");
+  const runSet=(op:string,reverse=false)=>{
+   const p=check(`data a=table([{name:"A"}]); data b:Table(Schema({name:Option(String)}))=source("nullable_items");
+    data rows=query! {let x=from(a);let y=from(b);${reverse?'y':'x'} |> ${op}(${reverse?'x':'y'}).as!(r) |> order_by(asc(r.name)) |> top(10)};
+    answer tree! {Answer [Table(data=rows)]};`,undefined,{allowTestSources:true});
+   return {type:p.bindings.get('rows')?.type.inner?.fields?.name.kind,
+    rows:resolve(p,sqlite(db)).values.rows.map((row:{name:string|null})=>row.name)};
+  };
+  assert.deepEqual(runSet('union_all'),{type:'option',rows:[null,'A','A']});
+  assert.deepEqual(runSet('union'),{type:'option',rows:[null,'A']});
+  assert.deepEqual(runSet('intersect'),{type:'scalar',rows:['A']});
+  assert.deepEqual(runSet('except',true),{type:'option',rows:[null]});
+ } finally {db.close();}
+}

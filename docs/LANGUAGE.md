@@ -366,3 +366,7 @@ query! 中使用同一表达式，先投影桶再分组。query_remote! 第一�
 桶键的本地午夜解释与 PostgreSQL 对齐：重复午夜选择较后的瞬时值，不存在的午夜按跳变前偏移解释。它是日历分组的规范键；判断日期区间的覆盖边界仍使用 DateRange/at_zone 的区间契约，不能把特殊跳变日的桶键直接视为最早事件边界。无效地区 ID 报错，不回退服务器时区或 UTC。SQLite 使用宿主 Intl/IANA 数据，规则版本随运行环境固定；升级时区数据后应重新检查并计算结果。
 
 字段选择器 `$.field` 由组件 data 或 map_opt 的输入行提供类型上下文；`$.x.y` 逐级检查记录字段；`$.x?.y` 的 `?` 要求 x 为 Option，遇到 None 则在选择器边界返回 None，否则继续取字段。含 `?` 的选择器返回 Option(最终字段类型)，不叠加 Option；普通 `.` 不隐式穿透 Option。选择器不是任意表达式或匿名函数，UseValue(ref = prepared.value) 仍使用具名数据引用。
+
+模型数值 newtype 的阈值用显式构造，例如 `temperature > ic::DegreesCelsius(20.0)`。本地和远端直接比较都要求保留该业务类型。
+
+本地集合运算要求列名和基础业务类型一致。 `union` 和 `union_all` 在任一输入列可空时输出 `Option(T)`，`intersect` 在所有输入列可空时输出 `Option(T)`，`except` 保留左侧列的可空性。

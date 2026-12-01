@@ -26,3 +26,7 @@ try{
  assert.deepEqual(result.values.result,{tag:'Some',value:{n:1.5,lo:1,hi:2}});
 }finally{db.close();}
 console.log('Nominal mean: model-declared floating result, integer extrema, fractional execution and no remote proof/execution passed');
+
+const comparison='data rows=table([{n:demo::MeanCount(21.0)}]); data result=query! {let r=from(rows);r |> filter(r.n > LIMIT)}; answer tree! {Answer []};';
+assert.throws(()=>check(comparison.replace('LIMIT','20.0'),model),/demo::MeanCount\(\.\.\.\)/);
+check(comparison.replace('LIMIT','demo::MeanCount(20.0)'),model);

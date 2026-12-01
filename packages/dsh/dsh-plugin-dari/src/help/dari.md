@@ -254,3 +254,5 @@ dari_check 失败时返回 CheckFailed 文本，列出行列位置、相关声�
 同一稿件和契约下，check 通过而 submit 失败，默认按实现缺陷处理。SubmitFailed 应定位负责节点并说明原因。执行后才能确定的情形包括实际输入或上下文值不满足要求、查询为空而组件要求有数据、稿件或契约在两次调用间变化，以及数据库或交付服务故障。算子缺失、SQL lowering 错误或模型结果违背已证明的契约，应修复实现。保持业务条件和类型约束。
 
 `$.x.y` 按输入行类型逐级选择记录字段；`$.x?.y` 在 x 为 None 时整个选择器返回 None，否则继续取字段。`?` 要求 Option，返回类型为 Option(最终字段类型)，不叠加 Option。普通 `.` 不隐式穿透 Option。`$` 只在组件字段配置或 map_opt 的行上下文中使用。UseValue(ref = prepared.value) 使用具名数据引用。
+
+比较模型数值 newtype 时，用该类型构造阈值，例如 `temperature > ic::DegreesCelsius(20.0)`。本地集合运算要求同名列具有一致的基础业务类型。`union`、`union_all` 保留任一输入的可空性，`intersect` 仅在所有输入都可空时保留可空性，`except` 沿用左侧可空性。
