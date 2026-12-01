@@ -34,6 +34,7 @@ export type QueryExprType =
 export type PivotOptions = {index:string;columns:string;values:string;max_rows:number;max_columns:number;rank_columns?:'SumDescKeyAsc'};
 export type QueryOperation =
     {kind:'pivot';options:PivotOptions} |
+    {kind:'exists';relation:RelationSymbol;from:number;to:number;predicate:QueryExprType} |
     {kind:'connect';relation:RelationSymbol;from:number;to:number} |
     {kind:'group_by_identity';node:number} |
     {kind:'filter';predicate:QueryExprType} |
@@ -112,6 +113,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         return mark({root:intent.nodes[intent.root]?.id??'',...(intent.branches?{branches:intent.branches.map(encode)}:{}),...(intent.pair?{pair:{left:intent.nodes[intent.pair.left].id,right:intent.nodes[intent.pair.right].id}}:{}),nodes:intent.nodes.map(n=>mark({id:n.id,dataset:n.dataset.symbol},n)),steps:intent.steps.map(step=>{
             let body:unknown;
             switch(step.kind){
+                case 'exists':body={relation:step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate)};break;
                 case 'connect':body={relation:step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id};break;
                 case 'filter':body=expression(step.predicate);break;
                 case 'project':body=expression(step.value);break;

@@ -232,6 +232,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    const value=term.value,expr=value.kind==='output'?intent.steps.flatMap(s=>s.kind==='project'&&s.value.kind==='record'?[s.value.fields[value.name]]:[])[0]:value;
    if(expr?.kind==='member'&&present(expr.member.type).codec?.variants&&!present(expr.member.type).codec?.order?.length)return new Fault(message,modelLocations.get(term.value)?.at??query.at,{stage:'model',code:'business-ordering',reason:'该分类成员没有声明业务排序，不能按其内部编码隐式排名',suggestion:'若封闭枚举能证明结果符合展示上界，可省略 take 并展示完整分组。若需排名，按业务指标排序，并为并列追加已发布的稳定排序键。若只需显示中文标签，使用 spec.value_labels。若需按枚举业务顺序排序，使用模型发布的有序整数标签'});
   }
+  if(/correlated EXISTS/.test(message))return new Fault(message,query.at,{stage:'model',code:'relation-grain',reason:'关联可能使聚合来源的同一行被重复计入',suggestion:'如果关联只用于筛选根节点，使用 exists(Relation, from_node, to_node, peer_predicate)，再投影根节点的度量'});
   if(/direct member reference/.test(message))for(const step of intent.steps)if(step.kind==='project'&&step.value.kind==='record')for(const expr of Object.values(step.value.fields))if(expr.kind!=='member')return new Fault(message,modelLocations.get(expr)?.at??query.at,{stage:'model',code:'model-projection',reason:'模型仅证明已发布成员及明确支持的时间转换、not_none 投影',suggestion:'query_remote! 投影需要的成员，后续 query! 处理派生表达式；保持聚合前后筛选口径不变'});
   return new Fault(message,query.at,{stage:'model',code:'model-capability',reason:'模型未能证明该查询满足已发布的领域能力',suggestion:'根据模型拒绝原因及 模型集成发布的符号与类型契约 契约修正；不要删除筛选、关系或业务类型以绕过校验'});
  }
@@ -668,13 +669,14 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   const steps:QueryOperation[]=[];
   for(const step of n.steps){
    const before=steps.length;
-   if(step.name==='connect'){
-    const [relation,from,to]=step.args;
-    if(step.args.length!==3||relation.k!=='ref'||relation.path.length!==1||from.k!=='ref'||from.path.length!==1||to.k!=='ref'||to.path.length!==1)err(step,'connect requires a published Relation symbol and two bound nodes');
+   if(step.name==='connect'||step.name==='exists'){
+    const [relation,from,to,predicate]=step.args;
+    if(step.args.length!==(step.name==='exists'?4:3)||relation.k!=='ref'||relation.path.length!==1||from.k!=='ref'||from.path.length!==1||to.k!=='ref'||to.path.length!==1)err(step,step.name+' requires a published Relation symbol and two bound nodes'+(step.name==='exists'?' followed by a peer predicate':''));
     const r=model!.relations?.[relation.path[0]],a=aliases.get(from.path[0]),b=aliases.get(to.path[0]);
     if(!r)err(relation,'Unknown published Relation symbol '+relation.path[0]);
     if(a===undefined||b===undefined)err(step,'connect endpoints must be declared model nodes');
-    steps.push({kind:'connect',relation:r!,from:a!,to:b!});
+    if(step.name==='exists')steps.push({kind:'exists',relation:r!,from:a!,to:b!,predicate:expression(predicate)});
+    else steps.push({kind:'connect',relation:r!,from:a!,to:b!});
    }else if(['filter','project'].includes(step.name)){
     if(step.args.length!==1)err(step,step.name+' requires one expression');
     steps.push(step.name==='filter'?{kind:'filter',predicate:expression(step.args[0])}:{kind:'project',value:expression(step.args[0])});

@@ -173,10 +173,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(joins.has(operation.name)||sets.has(operation.name)||operation.name==='pair')return combine(input,operation);
   if(input.steps.some(s=>s.name==='pivot'))fail(operation,'pivot is terminal');
   let r={...input,steps:[...input.steps],scope:new Map(input.scope)};
-  if(operation.name==='connect'&&r.language==='query'&&!r.projected){
+  if(['connect','exists'].includes(operation.name)&&r.language==='query'&&!r.projected){
    const args=operation.args;
-   if(args.length!==3||args.slice(1).some((v:Node)=>v.k!=='ref'||v.path.length!==1))fail(operation,'connect requires a Relation symbol and two bound nodes');
-   for(const endpoint of args.slice(1)){
+   if(args.length!==(operation.name==='exists'?4:3)||args.slice(1,3).some((v:Node)=>v.k!=='ref'||v.path.length!==1))fail(operation,operation.name+' requires a Relation symbol and two bound nodes'+(operation.name==='exists'?' followed by a peer predicate':''));
+   for(const endpoint of args.slice(1,3)){
     if(r.scope.has(endpoint.path[0]))continue;
     const other=useRelation(endpoint.path[0],endpoint);
     if(other.language!=='query'||other.projected||other.steps.length)fail(endpoint,'connect endpoints must be bound model nodes');
@@ -197,6 +197,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   const operationScope=operation.name==='order_by'?new Map([...r.orderingScope??[],...r.scope]):r.scope;
   const step=rewrite(operation,operationScope);
+  if(operation.name==='exists'&&r.language==='query'){
+   for(const name of r.scope.keys())if(!input.scope.has(name))r.scope.delete(name);
+  }
   if(operation.name==='connect'&&r.language==='query'){
    const endpoints=step.args.slice(1);
    const peer=endpoints.find((v:Node)=>v.path[0]!==r.row.path[0]);
