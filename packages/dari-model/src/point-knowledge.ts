@@ -50,6 +50,7 @@ function definition(point:Point):Fact {
   }
   for(const key of ['field','anchor_field','row','entity','identity','type','from_dataset','to_dataset','from_role','to_role'])if(Object.hasOwn(out,key))out[key]=publicRef(out[key]);
   if(Array.isArray(out.subjects))out.subjects=out.subjects.map((subject:any)=>({...subject,entity:publicRef(subject.entity),field:publicRef(subject.field)}));
+  if(Array.isArray(out.origin))out.origin=out.origin.map(publicRef);
   if(Array.isArray(out.requires))out.requires=out.requires.map(publicRef);
   if(point.kind==='Relation'&&record(out.key)){
     const keyRefs=(key:Fact):Fact=>Object.fromEntries(Object.entries(key).map(([k,v])=>[k,['from','to'].includes(k)?publicRef(v):Array.isArray(v)?v.map(x=>record(x)?keyRefs(x):x):v]));

@@ -21,6 +21,7 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
       const ops=capabilities?.filters??facts.ops??facts.filters;
       if(Array.isArray(ops)&&ops.length)lines.push('# filters = '+ops.map(String).map(singleLine).join(', '));
     }
+    if(item.origin?.length)lines.push('# @origin('+item.origin.map((source:{symbol:string})=>singleLine(source.symbol)).join(', ')+')');
     if(c.capabilities?.orderable)lines.push('# @orderable');
     if(item.kind==='Measure'&&facts.computed){
       const {op,left,right}=facts.computed;
@@ -76,6 +77,9 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
       if(item.kind==='Dataset'){
         if(facts.kind==='Event')details.push('每行是一条事件记录。');
         if(facts.clock&&facts.kind==='Event')details.push('时间口径为事件发生时间。');
+      }
+      if(item.kind==='Measure' && facts.sampling && facts.aggregate==='Avg' && item.origin?.length===1 && item.origin[0].kind==='dimension'){
+        details.push('按实际采样时刻绘图时，投影逐点观测成员 `'+item.origin[0].symbol+'` 与采样时间。');
       }
       if(item.kind==='Measure'&&!description&&!facts.computed&&facts.aggregate==='Count'){
         const predicate=facts.predicate;

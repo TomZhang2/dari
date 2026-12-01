@@ -63,9 +63,19 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
           }
           return point;
         });
-        const contracts=await infoContracts(points,exec);
+        const origins = [...new Set<string>(data.items.flatMap(item => item.facts.origin ?? []))];
+        const originPoints = origins.flatMap(id => {
+          const [root, dataset, kind, member] = id.split('/').map(decodeURIComponent);
+          if (root !== 'datasets' || !member || !['dimensions','measures'].includes(kind)) return [];
+          return [{id,dataset,kind:kind==='dimensions'?'Dimension':'Measure',[kind.slice(0,-1)]:member}];
+        });
+        const contracts=await infoContracts([...points,...originPoints],exec);
         for(const item of data.items){
           item.dari=contracts[item.id];
+          item.origin = (item.facts.origin ?? []).flatMap((id:string) => {
+            const source = contracts[id] as {dataset?:string;symbol?:string;kind?:string}|undefined;
+            return source?.dataset && source.symbol ? [{symbol:source.dataset+'::'+source.symbol,kind:source.kind}] : [];
+          });
           const field=item.facts.predicate?.field;
           if(item.kind!=='Measure'||typeof field!=='string')continue;
           const dataset=index.knowledge.datasets[item.dataset];
