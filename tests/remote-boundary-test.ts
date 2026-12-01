@@ -69,3 +69,37 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
  }finally{f.db.close();}
 }
 console.log('Remote boundary: opaque non-SQL execution, lazy imports, shared caches, ordering, codecs, empty results, cleanup and independent 500/110 bounds passed');
+
+{
+ const {db,model}=fixture([]);
+ try {
+  const total={...dataset.members.n,kind:'measure' as const,id:'total',symbol:'total',sumSource:'n'};
+  model.datasets={'demo::Device':{...dataset,members:{...dataset.members,total}}};
+  const original=model.check_type;
+  let bound:number|undefined;
+  let acceptsSum=true;
+  model.check_type=(intent,encoded)=>{
+   const shape=original(intent,encoded);
+   const projection=intent.steps.find(step=>step.kind==='project');
+   const sums=projection?.value.kind==='record'&&Object.values(projection.value.fields)
+    .some(value=>value.kind==='member'&&value.member.id===total.id);
+   if(sums&&!acceptsSum)throw Error('Unsupported backend sum');
+   return {...shape,maxRows:sums?1:shape.maxRows??bound,hasTotal:true};
+  };
+  const localSum='data summed=query! {from(raw).as!(r) |> project({total:sum(r.n)})};'+answer('Table(data=summed)');
+  const top=remote(3,'n:a.n').replace('asc(r.id)','asc(r.n)');
+  const take=top.replace('top(3)','take(3)');
+  const full=top.replace(' |> top(3)','');
+  const warning=(source:string)=>check(source,model).warnings.some(item=>item.code==='remote-take-incomplete');
+  assert.equal(warning(take+localSum),true);
+  assert.equal(warning(top+localSum),false);
+  const ranked='data ranked=query! {from(raw).as!(r) |> distinct()};'+answer('Table(data=ranked)');
+  assert.equal(warning(take+ranked),true);
+  bound=3;
+  assert.throws(()=>check(take+localSum,model),/remote-aggregate-required|demo::Device::total/);
+  assert.throws(()=>check(full+localSum,model),/remote-aggregate-required|demo::Device::total/);
+  acceptsSum=false;
+  assert.equal(warning(take+localSum),false);
+  assert.equal(warning(full+localSum),false);
+ }finally{db.close();}
+}

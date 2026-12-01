@@ -81,20 +81,70 @@ export function routePoints(graph:SemanticGraph,args:Record<string,any>){
     for(const [a,b] of [[from,to],[to,from]]){const list=adjacency.get(a)??[];list.push({to:b,edge});adjacency.set(a,list);}
   }
   for(const list of adjacency.values())list.sort((a,b)=>compare(a.edge.relation,b.edge.relation)||compare(a.to,b.to));
-  type Path={nodes:string[];edges:Edge[];position:number};
-  let frontier:Path[]=sources.map(id=>({nodes:[id],edges:[],position:advance(id,0)}));
-  while(frontier.length){
-    const found=frontier.filter(p=>targets.has(p.nodes.at(-1)!)&&p.position===waypoints.length);
-    if(found.length)return {from:args.from as string,to:args.to as string,via,
-      paths:found.slice(0,maxPaths).map(({nodes,edges})=>({nodes,edges})),truncated:found.length>maxPaths,status:'connected'};
-    const next:Path[]=[];
-    for(const path of frontier){
-      for(const step of adjacency.get(path.nodes.at(-1)!)??[]){
-        if(path.nodes.includes(step.to))continue;
-        next.push({nodes:[...path.nodes,step.to],edges:[...path.edges,step.edge],position:advance(step.to,path.position)});
+  type Path={nodes:string[];edges:Edge[]};
+  const paths:Path[]=[];
+  const result=(status:'connected'|'not_connected'|'search_incomplete')=>({
+    from:args.from as string,to:args.to as string,via,
+    paths:paths.slice(0,maxPaths),truncated:paths.length>maxPaths,status
+  });
+
+  function distances(destinations:Set<string>){
+    const queue=[...destinations];
+    const distance=new Map(queue.map(node=>[node,0]));
+    for(const node of queue){
+      for(const {to} of adjacency.get(node)??[]){
+        if(distance.has(to))continue;
+        distance.set(to,distance.get(node)!+1);
+        queue.push(to);
       }
     }
-    frontier=next;
+    return distance;
   }
-  return {from:args.from as string,to:args.to as string,via,paths:[] as {nodes:string[];edges:Edge[]}[],truncated:false,status:'not_connected'};
+
+  // Distances through the remaining waypoint sets are lower bounds. The
+  // actual path must still obey the visited-node constraint.
+  const destinations=[...waypoints,targets];
+  const remaining=destinations.map(distances);
+  const suffix=destinations.map(()=>0);
+  for(let i=waypoints.length-1;i>=0;i--){
+    let shortest=Infinity;
+    for(const node of waypoints[i])shortest=Math.min(shortest,remaining[i+1].get(node)??Infinity);
+    suffix[i]=shortest+suffix[i+1];
+  }
+  const lowerBound=(node:string,position:number)=>(remaining[position].get(node)??Infinity)+suffix[position];
+  const starts=sources.map(node=>({node,position:advance(node,0)}));
+  const minDepth=starts.reduce((depth,start)=>Math.min(depth,lowerBound(start.node,start.position)),Infinity);
+  const maxDepth=via.length?Math.max(0,adjacency.size-1):minDepth;
+  let edgeBudget=100_000;
+  for(let depth=minDepth;Number.isFinite(depth)&&depth<=maxDepth;depth++){
+    for(const start of starts){
+      if(lowerBound(start.node,start.position)>depth)continue;
+      const nodes=[start.node],edges:Edge[]=[],visited=new Set(nodes);
+      const stack=[{position:start.position,next:0}];
+      while(stack.length){
+        const frame=stack.at(-1)!;
+        const node=nodes.at(-1)!;
+        const neighbors=adjacency.get(node)??[];
+        if(frame.position===waypoints.length&&targets.has(node)){
+          paths.push({nodes:[...nodes],edges:[...edges]});
+          if(paths.length>maxPaths)return result('connected');
+        }else if(edges.length<depth&&frame.next<neighbors.length){
+          if(via.length&&edgeBudget--===0)return result('search_incomplete');
+          const step=neighbors[frame.next++];
+          const position=advance(step.to,frame.position);
+          if(visited.has(step.to)||lowerBound(step.to,position)>depth-edges.length-1)continue;
+          nodes.push(step.to);
+          edges.push(step.edge);
+          visited.add(step.to);
+          stack.push({position,next:0});
+          continue;
+        }
+        stack.pop();
+        visited.delete(nodes.pop()!);
+        edges.pop();
+      }
+    }
+    if(paths.length)return result('connected');
+  }
+  return result('not_connected');
 }

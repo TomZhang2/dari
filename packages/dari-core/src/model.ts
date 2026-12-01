@@ -13,7 +13,7 @@ export type DatasetSymbol = {
 };
 export type MemberCapabilities = {projectable:boolean;groupable:boolean;filters:readonly string[];orderable:boolean};
 export type MemberSymbol = {
-    kind:'dimension'|'measure'; id:string; symbol:string; owner:string; type:Type; capabilities?:MemberCapabilities;
+    kind:'dimension'|'measure'; id:string; symbol:string; owner:string; type:Type; capabilities?:MemberCapabilities; sumSource?:string;
 };
 export type RelationSymbol={kind:'relation';id:string;symbol:string;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
 export type NodeType = {kind:'node';index:number;id:string;dataset:DatasetSymbol};
@@ -36,6 +36,7 @@ export type QueryOperation =
     {kind:'pivot';options:PivotOptions} |
     {kind:'exists';relation:RelationSymbol;from:number;to:number;predicate:QueryExprType} |
     {kind:'connect';relation:RelationSymbol;from:number;to:number} |
+    {kind:'group_by';value:QueryExprType} |
     {kind:'group_by_identity';node:number} |
     {kind:'filter';predicate:QueryExprType} |
     {kind:'project';value:QueryExprType} |
@@ -117,6 +118,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'exists':body={relation:step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate)};break;
                 case 'connect':body={relation:step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id};break;
                 case 'filter':body=expression(step.predicate);break;
+                case 'group_by':
                 case 'project':body=expression(step.value);break;
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
                 case 'group_by_identity':body={node:intent.nodes[step.node].id};break;

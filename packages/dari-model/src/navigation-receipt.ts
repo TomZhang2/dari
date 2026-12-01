@@ -47,7 +47,8 @@ export function renderRoutes(_args:unknown,value:{data:ReturnType<typeof routePo
     if(r.to!==p.nodes.at(-1))lines.push('',`终点承载：${label(r.to)} in ${label(p.nodes.at(-1)!)}`);
     lines.push('');
   }
-  if(!r.paths.length)lines.push('✗ 未找到满足约束的无环路径');
+  if(r.status==='search_incomplete')lines.push('达到搜索预算，路径搜索未完成。可缩小范围后重试。');
+  else if(!r.paths.length)lines.push('✗ 未找到满足约束的无环路径');
   else if(r.truncated)lines.push('最短路径超过 20 条，返回前 20 条');
   return [{type:'text',text:lines.join('\n').trim()}];
 }

@@ -86,6 +86,81 @@ export function analyze(source:string,model?:ModelPort,options:CheckOptions={}):
 function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:boolean;contextType?:Type;contextContractId?:string;host?:HostPort}={},diagnostics=new DiagnosticCollector(),partial=false):Program{
  const p:Program={treeNodes:[],references:[],types:new Map(Object.entries(builtinTypes)),bindings:new Map(),answer:'answer',source,warnings:[],model,modelContractId:model?.contractId,modelImplementationId:model?.implementationId,contextType:options.contextType,contextContractId:options.contextContractId,host:options.host};
  const failed=new Set<string>();let asset:string|undefined;
+ const remoteInputs=new Map<string,{intent:IntentType;take?:Node;complete?:boolean}>();
+ function probeRemote(intent:IntentType):CheckedIntent|undefined {
+  try {
+   const encoded=encodeIntent(intent,sourceEvidence);
+   const shape=model!.check_type(intent,encoded);
+   verifyReceipt(shape.receipt,proofTarget(intent,model!.contractId,encoded));
+   return shape;
+  }catch{return undefined;}
+ }
+ function completeRemote(remote:NonNullable<ReturnType<typeof remoteInputs.get>>):boolean {
+  if(!remote.take)return true;
+  if(remote.complete===undefined){
+   const limit=remote.intent.steps.at(-1);
+   const shape=probeRemote({...remote.intent,steps:remote.intent.steps.slice(0,-1)});
+   remote.complete=limit?.kind==='take'&&shape?.container==='table'&&
+    Number.isSafeInteger(shape.maxRows)&&shape.maxRows!>=0&&shape.maxRows!<=limit.count;
+  }
+  return remote.complete;
+ }
+ function warnRemoteSample(input:Plan,operation:Node){
+  const pending=[input],seen=new Set<Plan>(),takes=new Set<Node>();
+  while(pending.length){
+   const plan=pending.pop()!;
+   if(seen.has(plan))continue;
+   seen.add(plan);
+   if(plan.input)pending.push(plan.input);
+   for(const {binding} of plan.sources??[]){
+    const remote=remoteInputs.get(binding);
+    if(remote?.take&&!takes.has(remote.take)&&!completeRemote(remote))takes.add(remote.take);
+    const upstream=p.bindings.get(binding)?.plan;
+    if(upstream)pending.push(upstream);
+   }
+  }
+  for(const take of takes)p.warnings.push({
+   at:operation.at,end:operation.end,asset,stage:'type',severity:'warning',code:'remote-take-incomplete',
+   message:'本地 '+operation.name+' 依赖远端 take('+take.args[0].value+')，结果可能缺少未取回的记录',
+   reason:'当前模型未证明远端筛选结果能在该取数上限内完整返回',
+   suggestion:'若题意针对完整范围，在远端取数前执行统计、去重或排名'
+  });
+ }
+ function requireRemoteSum(input:Plan,field:Node,output:Type){
+  const value=field.value;
+  if(value.k!=='call'||value.name!=='sum'||value.args[0]?.k!=='ref'||input.kind!=='source'||input.join||input.sources?.length!==1)return;
+  const source=input.sources[0], path=value.args[0].path;
+  if(path.length!==2||path[0]!==source.alias)return;
+  const remote=remoteInputs.get(source.binding);
+  if(!remote)return;
+  const {intent}=remote;
+  if(intent.branches||intent.pair||intent.nodes.length!==1||
+   intent.steps.some(step=>!['filter','project','order_by'].includes(step.kind)&&!(step.kind==='take'&&remote.take)))return;
+  const projection=intent.steps.find(step=>step.kind==='project');
+  if(projection?.value.kind!=='record')return;
+  const column=projection.value.fields[path[1]];
+  if(column?.kind!=='member'||column.node!==intent.root||column.member.kind!=='dimension'||storage(column.member.type).type!=='Int')return;
+  const dataset=intent.nodes[intent.root].dataset;
+  const candidates=Object.values(dataset.members).filter(member=>
+   member.kind==='measure'&&member.sumSource===column.member.id&&same(member.type,output));
+  // A matching business type alone does not establish identical aggregation semantics.
+  if(!candidates.length||!completeRemote(remote))return;
+  for(const member of candidates){
+   const replacement:IntentType={...intent,steps:[
+    ...intent.steps.filter(step=>step.kind==='filter'),
+    {kind:'project',id:projection.id,value:{kind:'record',fields:{[field.name]:{kind:'member',node:column.node,member}}}}
+   ]};
+   const shape=probeRemote(replacement);
+   const fields=shape?.element.kind==='schema'?Object.entries(shape.element.fields??{}):[];
+   if(shape?.container==='table'&&shape.maxRows===1&&!shape.pivot&&fields.length===1&&
+    fields[0][0]===field.name&&same(fields[0][1],output)){
+    err(value,'本地 sum 可由远端度量 '+dataset.symbol+'::'+member.symbol+' 等价计算',{
+     code:'remote-aggregate-required',end:value.end,
+     suggestion:'保留远端筛选条件，在 query_remote! 的 project 中直接投影该度量'
+    });
+   }
+  }
+ }
  const modelLocations=new WeakMap<object,Node>();
  const sourceOffsets=new SourceOffsets(source);
  function sourceEvidence(value:object):SourceEvidence|undefined {
@@ -475,13 +550,14 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   }
   function table(input:Plan,step:Node){if(input.result.container!=='table')err(step,input.result.container==='grouped'?'group_by requires project to define grouped output; duplicate group_by is not allowed':'Table operator requires Table(Schema), got Option(Schema)',{code:'plan-input',reason:input.result.container==='grouped'?'分组计划尚未通过投影确定输出 Schema':'当前计划返回可选单行而不是表',suggestion:input.result.container==='grouped'?'先 project 分组键和聚合值，再进行后续关系处理':'多行处理保留 Table 结果；若只需读取可选单行，用 map_opt 或 tree! 中的 if let Some'});}
   const rules:Record<string,(input:Plan,step:Node)=>Plan>={
-   distinct(input,step){table(input,step);if(step.args.length)err(step,'distinct accepts no arguments');return node('distinct',input,{...input.result,ordering:[]});},
+   distinct(input,step){table(input,step);if(step.args.length)err(step,'distinct accepts no arguments');warnRemoteSample(input,step);return node('distinct',input,{...input.result,ordering:[]});},
    top_per(input,step){
     table(input,step);if(step.args.length<3)err(step,'top_per requires key record, asc/desc ordering terms, and static count');
     const keys=fieldsOf(step.args[0]).map(f=>{if(!key(f.value))err(f,'Partition keys require direct field references');infer(f.value,input.scope);return f.value;});
     if(!keys.length)err(step,'top_per requires at least one partition key');
     const count=step.args.at(-1);if(count.k!=='literal'||!Number.isInteger(count.value)||count.value<1||count.value>MAX_RESULT_ROWS)err(count,'top_per count must be a static integer 1..500');
     const terms=step.args.slice(1,-1);for(const term of terms){if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,'top_per ordering requires asc/desc terms');const type=infer(term.args[0],input.scope);if(!['scalar','nominal'].includes(present(type).kind))err(term,'Partition ordering requires logical scalars');ordering(term,type);}
+    warnRemoteSample(input,step);
     return node('top',input,{...input.result,ordering:[]},{keys,terms,count:count.value});
    },
    filter(input,step){
@@ -524,6 +600,8 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     const external=new Set(groupKeys);for(const [name,b]of p.bindings)if(!Object.hasOwn(input.scope,name)&&b.type.kind!=='table')external.add(name);
     if(grouped)for(const f of fields)checkGrouped(f.value,false,external);
     for(const [name,t]of Object.entries(schema.fields!))if(!['scalar','nominal'].includes(present(t).kind)||present(t).name==='None')err(step,'Table field '+name+' needs a known logical scalar type');
+    if(grouped)warnRemoteSample(input,step);
+    if(grouped&&!group&&fields.length===1)requireRemoteSum(input,fields[0],schema.fields![fields[0].name]);
     return node('project',input,{element:schema,container:'table',maxRows:grouped&&!group?1:input.result.maxRows,ordering:grouped?[]:input.result.ordering},{fields,aggregate:grouped,scope:{out:schema},refs:Object.fromEntries(Object.keys(schema.fields!).map(k=>['out.'+k,k]))});
    },
    order_by(input,step){
@@ -547,6 +625,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    if(opt){if(step.args.length)err(step,'take_opt accepts no arguments');}
    else {const n=step.args[0];if(step.args.length!==1||n.k!=='literal'||!Number.isInteger(n.value)||n.value<1||n.value>MAX_RESULT_ROWS)err(step,'take requires a static integer 1..'+MAX_RESULT_ROWS);count=n.value;}
    if(!input.result.ordering.length&&(input.result.maxRows===undefined||input.result.maxRows>1))err(step,(opt?'take_opt':'take')+' on multiple rows requires order_by',{code:'ordering-required',reason:'多行输入没有已证明的顺序，直接取前 N 行不能确定业务口径',suggestion:'按任务口径为当前具名计划选择排序字段，先 order_by 再 '+(opt?'take_opt()':'take(n)')+'；已有至多一行证明的输入无需排序'});
+   if(step.name==='top')warnRemoteSample(input,step);
    return node('take',input,{...input.result,container:opt?'option':'table',maxRows:Math.min(input.result.maxRows??count,count)},{count,withTotal:step.name==='take'});
   }
   const observe=(after:number)=>{for(const b of n.editorBindings??[])if(b.after===after){const type=plan.scope[b.path[0]]??plan.result.element;p.references.push({at:b.at,path:b.displayPath,type,rootType:type});}};
@@ -677,6 +756,18 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     if(a===undefined||b===undefined)err(step,'connect endpoints must be declared model nodes');
     if(step.name==='exists')steps.push({kind:'exists',relation:r!,from:a!,to:b!,predicate:expression(predicate)});
     else steps.push({kind:'connect',relation:r!,from:a!,to:b!});
+   }else if(branches&&['group_by','project'].includes(step.name)){
+    const [record]=step.args;
+    if(step.args.length!==1||record.k!=='object')err(step,step.name+' requires a record');
+    const fields:Record<string,QueryExprType>=Object.create(null);
+    for(const {name,value} of record.fields){
+     if(Object.hasOwn(fields,name))err(value,'Duplicate field '+name);
+     if(value.k==='call'&&step.name==='project'&&['sum','count'].includes(value.name)){
+      if(value.args.length!==(value.name==='sum'?1:0))err(value,'Use sum(column) or count()');
+      fields[name]={kind:'call',name:value.name,args:value.args.map(expression)};
+     }else fields[name]=expression(value);
+    }
+    steps.push({kind:step.name==='group_by'?'group_by':'project',value:{kind:'record',fields}});
    }else if(['filter','project'].includes(step.name)){
     if(step.args.length!==1)err(step,step.name+' requires one expression');
     steps.push(step.name==='filter'?{kind:'filter',predicate:expression(step.args[0])}:{kind:'project',value:expression(step.args[0])});
@@ -1133,6 +1224,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    const fields=shape.element.fields!;
    t=axes?{kind:'pivot',inner:shape.element,fields:{index:fields[axes.index],key:fields[axes.columns],value:fields[axes.values]}}:{kind:shape.container,inner:shape.element};
    kind='model';modelShape=shape;
+   remoteInputs.set(d.name,{intent,take:counted?countedStep:undefined});
   }
   else if(d.value.k==='tree'){t=tree(d.value.root);kind='tree';}
   else t=infer(d.value);
