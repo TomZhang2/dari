@@ -37,7 +37,28 @@ data top = query! {
 
 ## 远端领域查询
 
+来源常量采用大写命名，例如 `ic::SERVER_DEVICE: Dataset(ic::ServerDevice)`。`from(ic::SERVER_DEVICE)` 选择服务器来源，`cast_as(ic::DeviceBase)` 选择公共类型，`project` 决定结果行的字段。
+
 同一模型的多个远端分支可以各自筛选、投影，再在一个 `query_remote!` 中用 `a |> union_all(b)` 合并。分支使用同名、同序、业务类型一致的列，可以用固定标量区分来源。合并保留重复行，任一分支可空的列在结果中也可空。合并后按结果列统一排序，再用 `top(N)` 或 `take(N)` 限制返回行数。`take(N)` 的总数覆盖所有分支的完整结果。 如需按同一业务身份统计，可直接用 `merged |> count_distinct(merged.device_id)` 结束远端查询。它跨所有分支去重，忽略空值，并返回一行 `{count: Int}`。 合并后也可以先用 `group_by({key: merged.key})` 分组，再用 `project({key: grouped.key, n: count()})` 或 `sum(grouped.n)` 聚合。此时 `take(N)` 的总数按聚合后的分组计算。
+
+IC 的跨设备域清单要求各分支先用模型发布的共同类型对齐。可在各设备源上筛选后直接使用 `cast_as(ic::DeviceBase)`。转换提供统一的 `device_id`、`name`、`ip` 和 `_kind` 列。按 IP 查找未知设备域的全部设备时，以各域台账为准。设备摘要目录 `ic::source_T_DEVICE_ALL` 只代表目录记录。将已转换分支在同一个远端查询中 `union_all`。同 IP 的不同身份各保留一行。使用各域原生分类或其他详情时，按具体设备域查询。
+
+```telora
+data devices = query_remote! {
+    let servers = from(ic::SERVER_DEVICE).as!(s)
+        |> filter(s.server_ip_address == target_ip)
+        |> cast_as(ic::DeviceBase);
+    let storage = from(ic::STORAGE_DEVICE).as!(d)
+        |> filter(d.storage_device__ipAddress == target_ip)
+        |> cast_as(ic::DeviceBase);
+    let merged = servers |> union_all(storage);
+    merged |> order_by(asc(merged.name)) |> take(20)
+};
+```
+
+覆盖整个 IC 设备范围时，还应加入 `ic::NETWORK_DEVICE`、`ic::FC_SWITCH`、`ic::PON_OLT`、`ic::PON_ONU` 和 `ic::COLLABORATION_DEVICE`。按身份统计时，合并后可直接用 `count_distinct(merged.device_id)`。
+
+`ic::DeviceBase` 是转换目标的 Dataset 类型。查询结果的行 Schema 由 `project` 决定。转换提供的默认投影中， `_kind` 是非空的 `ic::DeviceKind` 封闭枚举。类型定义列出 Network、Server、Storage、Pon 和 Collaboration。FC 交换机归入 Storage。按 `_kind` 单键分组后直接投影分类与 `device_count()`，模型证明最多五行。结果只包含实际命中的分类。 转换后的绑定可用于显式投影，例如 `let base = rows |> cast_as(ic::DeviceBase); let selected = base |> project({name: base.name, kind: base._kind});`。此时结果行只有 `name` 和 `kind`，其中 `kind` 的类型仍是 `ic::DeviceKind`。
 
 远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `unwrap_or!(row.status in [...], False)` 表达空值不匹配。
 
@@ -77,7 +98,7 @@ group_by_identity 也可只投影身份及其决定的属性，不必添加聚�
 
 query_remote! 通过 from 引入模型源，用 `from(公开Dataset符号).as!(a) |> connect(公开Relation符号).as!(b)` 遍历关联。as! 绑定当前节点并保留整个计划，connect 从当前节点推导对端 Dataset，连续连接从最新节点继续。Relation 决定连接方向、基数和可选关联；可选关联保留根行，并使对端维度可空，即使其字段声明本身非空。自关联使用 `connect(Relation, from_node, to_node)`：先分别 `let parent = from(Dataset); let child = from(Dataset);`，端点顺序对应 Relation 发布的 from/to，管道输入可以是任一端。先用 dari_kg_info 读取涉及 Dataset 的 Relation 符号及端点。维度筛选作用于聚合前原始行，独立的度量 filter 作用于聚合后；支持多个度量 filter。维度比较采用 `成员 比较符 参数`，可连续 filter 或嵌套 && / ||；文本筛选使用 contains/not_contains/starts_with/ends_with(成员,String参数)，不区分 ASCII 大小写。参数用声明的逻辑类型，例如 EpochMillis(...)、模型 newtype 或 Type::Variant。模型检查字段是否允许对应算子。排序可引用未投影成员；聚合后只能按已有分组键、已按身份分组的节点维度或聚合度量排序，模型拒绝会改变分组口径的隐藏排序。
 
-关联只用于筛选时，用 `exists(Relation, from_node, to_node, peer_predicate)`。端点按已发布关系的 from/to 顺序传入，谓词使用对端维度。可以从根节点或已通过 `connect` 引入的节点筛选，结果保留当前计划的行粒度。对端有多条匹配时，根节点的每行仍只计一次。遇到联接可能放大度量的诊断时，可以用此写法先筛选再聚合。
+关联只用于筛选时，用 `exists(Relation, from_node, to_node, peer_predicate)`。 跨设备域查询可先沿租户关系用 `exists` 按租户全名筛选，再 `cast_as(ic::DeviceBase)` 并在远端合并。若需要关联字段，可先用模型证明保留根设备粒度的 `connect`，再转换。端点按已发布关系的 from/to 顺序传入，谓词使用对端维度。可以从根节点或已通过 `connect` 引入的节点筛选，结果保留当前计划的行粒度。对端有多条匹配时，根节点的每行仍只计一次。遇到联接可能放大度量的诊断时，可以用此写法先筛选再聚合。
 
 ```dari
 data matched = query_remote! {

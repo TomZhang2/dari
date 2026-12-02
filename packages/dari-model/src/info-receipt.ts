@@ -33,6 +33,10 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
     for(const key of ['aggregate','statistic']){
       if(typeof facts[key]==='string')lines.push('# '+key+' = '+singleLine(facts[key]));
     }
+  }else if(item.kind==='Type'&&c.cast){
+    for(const dimension of c.cast.dimensions)lines.push('dimension '+dimension.name+': '+dimension.type_name);
+    for(const measure of c.cast.measures)lines.push('measure '+measure.name+': '+measure.type_name);
+    lines.push('cast_as sources '+c.cast.sources.join(', '));
   }else if(item.kind==='Type'&&c.variants?.length){
     const labels=new Map<string,string>();
     if(Array.isArray(facts.variants))for(const variant of facts.variants){

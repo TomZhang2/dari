@@ -171,6 +171,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  }
  function apply(input:Relation,operation:Node):Relation{
   if(joins.has(operation.name)||sets.has(operation.name)||operation.name==='pair')return combine(input,operation);
+  if(operation.name==='cast_as'&&input.language!=='query')fail(operation,'cast_as requires a remote model query');
   if(input.steps.some(s=>s.name==='pivot'))fail(operation,'pivot is terminal');
   let r={...input,steps:[...input.steps],scope:new Map(input.scope)};
   if(['connect','exists'].includes(operation.name)&&r.language==='query'&&!r.projected){
@@ -186,7 +187,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   // Preserve model ownership of ordering/selection whenever it can consume the
   // complete query; post-projection transforms become ordinary SQL plan nodes.
-  if(r.language==='query'&&r.projected&&(!['order_by','take','top','take_opt','pivot','count_distinct'].includes(operation.name)&&!(r.branches&&['group_by','project'].includes(operation.name))||r.steps.some((s:Node)=>['take','top','take_opt'].includes(s.name)))){
+  if(r.language==='query'&&r.projected&&(!['order_by','cast_as','take','top','take_opt','pivot','count_distinct'].includes(operation.name)&&!(r.branches&&['group_by','project'].includes(operation.name))&&!(operation.name==='project'&&r.steps.at(-1)?.name==='cast_as')||r.steps.some((s:Node)=>['take','top','take_opt'].includes(s.name)))){
    // Keep remote ordering/take inside its acquisition boundary. A local
    // successor consumes bounded rows, never a fragment of remote SQL.
    const scope=r.scope,name=materialize(r,'query projection');
@@ -206,7 +207,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(peer)r.row=peer;
   }
   r.steps.push(step);
-  if(operation.name==='project'){
+  if(operation.name==='project'||operation.name==='cast_as'){
    r.orderingScope=r.scope;r.projected=true;r.row=ref('out',operation.at);
    // A projected relation has only its own named output; source row names
    // remain lexical bindings but cannot silently turn into projected columns.

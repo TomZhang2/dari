@@ -33,6 +33,7 @@ export type QueryExprType =
     {kind:'unary';op:string;value:QueryExprType};
 export type PivotOptions = {index:string;columns:string;values:string;max_rows:number;max_columns:number;rank_columns?:'SumDescKeyAsc'};
 export type QueryOperation =
+    {kind:'cast_as';target:string} |
     {kind:'pivot';options:PivotOptions} |
     {kind:'exists';relation:RelationSymbol;from:number;to:number;predicate:QueryExprType} |
     {kind:'connect';relation:RelationSymbol;from:number;to:number} |
@@ -54,6 +55,11 @@ export type ModelCheckPort = {
     contractId:string;
     implementationId:string;
     types?:Record<string,Type>;
+    castTargets?:ReadonlyMap<string, {
+        sources:string[];
+        dimensions:{name:string;type_name:string}[];
+        measures:{name:string;type_name:string}[];
+    }>;
     datasets:Record<string,DatasetSymbol>;
     relations?:Record<string,RelationSymbol>;
     check_type(intent:IntentType,encoded:EncodedIntent):CheckedIntent;
@@ -66,6 +72,13 @@ export type ModelExecutionPort={
     implementationId:string;
     execute(plan:unknown,parameters:unknown[],includeTotal?:boolean):RemoteResult;
 };
+export function findDataset(model:ModelCheckPort,symbol:string):DatasetSymbol|undefined {
+    if(Object.hasOwn(model.datasets,symbol))return model.datasets[symbol];
+    return Object.values(model.datasets).find(dataset=>{
+        const namespace=dataset.symbol.slice(0,dataset.symbol.lastIndexOf('::')+2);
+        return namespace+dataset.id.replaceAll('-','_')===symbol;
+    });
+}
 export type ModelPort=ModelCheckPort & ModelExecutionPort;
 export function storage(t:Type):{type:string;nullable:boolean}{
     const nullable=t.kind==='option';let base=nullable?t.inner!:t;
@@ -121,6 +134,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'group_by':
                 case 'project':body=expression(step.value);break;
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
+                case 'cast_as':body={target:step.target};break;
                 case 'group_by_identity':body={node:intent.nodes[step.node].id};break;
                 case 'take':body={count:step.count};break;
                 case 'count_distinct':body={column:step.column};break;

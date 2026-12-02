@@ -28,6 +28,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       let data=readPoints(index.knowledge,{ids:args.ids});
       const ids=[...new Set(args.ids as string[])];
       const requests=new Map<string,string>();
+      const publishedTypes=new Map<string,unknown>();
       if(infoContracts){
         const symbols=data.errors?.filter(error=>error.id.includes('::')&&!error.id.includes('/')&&error.id.split('.').length<=2&&!error.id.endsWith('.'))??[];
         if(symbols.length){
@@ -40,10 +41,12 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
           const locations=await infoContracts(symbols.map(({id})=>{
             const [symbol,member]=id.split('.');
             return {id,kind:'Symbol',symbol,member};
-          }),exec) as Record<string,{knowledgeId?:string}>;
+          }),exec) as Record<string,{knowledgeId?:string;typeContract?:unknown}>;
           for(const id of ids){
             const location=locations[id]?.knowledgeId;
             if(location)requests.set(id,publicId(location));
+            const contract=locations[id]?.typeContract;
+            if(contract)publishedTypes.set(id,contract);
           }
           data=readPoints(index.knowledge,{ids:ids.map(id=>requests.get(id)??id)});
         }
@@ -90,11 +93,13 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       const errors=new Map((data.errors??[]).map(error=>[error.id,error]));
       data.items=ids.flatMap(id=>{
         const item=items.get(requests.get(id)??id);
-        return item?[{...item,...(requests.has(id)?{requestedSymbol:id}:{})}]:[];
+        if(item)return [{...item,...(requests.has(id)?{requestedSymbol:id}:{})}];
+        const contract=publishedTypes.get(id);
+        return contract?[{id,kind:'Type',requestedSymbol:id,facts:{},dari:contract}]:[];
       });
       data.errors=ids.flatMap(id=>{
         const error=errors.get(requests.get(id)??id);
-        return error?[{...error,id}]:[];
+        return error&&!publishedTypes.has(id)?[{...error,id}]:[];
       });
       if(!data.errors.length)delete data.errors;
       return {ok:true,model:entry.modelHash,data};

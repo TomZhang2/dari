@@ -87,3 +87,9 @@ const executor: UqlExecutor = {
 `take` 的取数和精确计数共享一个只读 PostgreSQL 快照。本地 `query!` 使用独立的内存 SQLite。可将 `DARI_TEST_POSTGRES` 指向独立的空 PostgreSQL 数据库，运行 `node tests/postgres-integration.ts /path/to/ic.wasm`，用小型夹具和 SQLite 对照执行。
 
 DSH 为每个模型实例顺序处理校验和计划生成。提交按工作区与会话顺序执行，取数和后处理由空闲的执行线程接手。SQLite 来源连接以只读方式打开。插件配置 `dari.maxConcurrentExecutions` 控制同时执行的提交数，取值为 1 至 100。SQLite 默认使用最多 4 个执行线程，并受可用 CPU 数限制。PostgreSQL 默认使用 8 个执行线程，每个活跃提交最多占用一个数据库连接。配置上限时应计入数据源的连接配额和本机资源。
+
+### 远端转换步骤
+
+Dari 将 `cast_as(模型类型)` 编入远端意图。步骤的 `kind` 为 `cast_as`，`body.target` 为已发布的目标类型符号。模型检查源行是否保有身份、是否授权转换以及字段映射是否有效，返回转换后的结果 Schema、执行计划和覆盖转换步骤的证明回执。转换后的查询分支可参与远端 `union_all`，由模型校验各分支的输出 Schema。
+
+实际使用需要模型实现该步骤。IC 模型的首批转换支持在设备源上筛选后转换到 `ic::DeviceBase`。结果包含公共列、设备身份和域判别列。

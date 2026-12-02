@@ -63,7 +63,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         return published;
     }
     const started=performance.now();
-    let contract:{contract_id:string;abi_version:string;datasets:WireDataset[];relations:Omit<RelationSymbol,'kind'>[];types:{name:string;logical:string;storage:string;preferred?:boolean}[];codec_module:string};
+    let contract:{cast_targets?:{target:string;source:string;dimensions:{name:string;type_name:string}[];measures:{name:string;type_name:string}[]}[];contract_id:string;abi_version:string;datasets:WireDataset[];relations:Omit<RelationSymbol,'kind'>[];types:{name:string;logical:string;storage:string;preferred?:boolean}[];codec_module:string};
     try{
         contract=request('ontology/model',{method:'contract',input:{}});
         if(contract.abi_version!==MODEL_ABI_VERSION)throw Error('Unsupported model proof ABI '+contract.abi_version);
@@ -96,10 +96,25 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         if(Object.hasOwn(datasets,item.symbol))throw Error('Ambiguous published Dataset '+item.symbol);
         datasets[item.symbol]={kind:'dataset',id:item.id,symbol:item.symbol,members};
     }
+    const castTargets = new Map<string, NonNullable<ModelCheckPort['castTargets']> extends ReadonlyMap<string,infer Target> ? Target : never>();
+    for(const {target,source,dimensions,measures} of contract.cast_targets??[]){
+        const existing=castTargets.get(target);
+        if(existing)existing.sources.push(source);
+        else castTargets.set(target,{
+            sources:[source],
+            dimensions:dimensions.map(dimension=>{
+                const logical='types/'+encodeURIComponent(dimension.type_name);
+                const symbol=target.slice(0,target.lastIndexOf('::')+2)+dimension.type_name.split('::').at(-1);
+                const type=types[symbol];
+                return {...dimension,type_name:type?.modelLogical===logical?symbol:dimension.type_name};
+            }),
+            measures
+        });
+    }
     const model:ModelCheckPort={
         contractId:contract.contract_id,
         implementationId,
-        datasets,types,relations:Object.fromEntries(contract.relations.map(r=>[r.symbol,{...r,kind:'relation' as const}])),
+        datasets,types,castTargets,relations:Object.fromEntries(contract.relations.map(r=>[r.symbol,{...r,kind:'relation' as const}])),
         check_type(intent:IntentType,encoded:EncodedIntent){
             const start=performance.now();
             const checked:WireTemplate=request('ontology/model',{method:'transform',input:{intent:encoded.wire,dialect}},encoded.origins.map(o=>({...o,path:['input','intent',...o.path]})),encoded.digest);

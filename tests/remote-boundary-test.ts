@@ -103,3 +103,33 @@ console.log('Remote boundary: opaque non-SQL execution, lazy imports, shared cac
   assert.equal(warning(full+localSum),false);
  }finally{db.close();}
 }
+
+{
+ const f=fixture([sample('A'),sample('B')]);
+ try {
+  const target='demo::DeviceBase';
+  f.model.types![target]={kind:'schema',fields:{id:scalar('String')}};
+  f.model.check_type=(intent,encoded)=>{
+   assert.equal(intent.branches?.length,2);
+   for(const branch of intent.branches!){
+    assert.deepEqual(branch.steps.map(s=>s.kind),['cast_as']);
+    const cast=branch.steps[0];
+    assert(cast.kind==='cast_as'&&cast.target===target);
+   }
+   assert.equal(intent.steps.at(-1)?.kind,'take');
+   const element=f.model.types![target];
+   return {element,container:'table',maxRows:2,receipt:proofTarget(intent,f.model.contractId,encoded),
+    plan:{request:'REMOTE_ONLY',columns:[{name:'id',...storage(element.fields!.id)}],max_rows:2}};
+  };
+  const source=`data rows=query_remote! {
+   let a=from(demo::Device) |> cast_as(demo::DeviceBase);
+   let b=from(demo::Device) |> cast_as(demo::DeviceBase);
+   let merged=a |> union_all(b);
+   merged |> order_by(asc(merged.id)) |> top(2)
+  };`+answer('Table(data=rows)');
+  assert.deepEqual(f.run(source).values.rows,[{id:'A'},{id:'B'}]);
+  assert.equal(f.trace.calls,1);
+  assert.equal(f.trace.imports,0);
+  assert.throws(()=>check(source.replace('cast_as(demo::DeviceBase)','cast_as(demo::Missing)'),f.model),/Unknown published cast target/);
+ }finally{f.db.close();}
+}

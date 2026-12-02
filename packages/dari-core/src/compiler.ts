@@ -8,7 +8,7 @@ import {sharedTypes,semantic,timeType} from './shared-types.ts';
 import {hasPlanBindings,lowerPlanBindings,resolvePlanNames} from './bindings.ts';
 import {lowerNodeBindings} from './node-bindings.ts';
 import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText} from './diagnostics.ts';
-import {encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure} from './model.ts';
+import {findDataset,encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure} from './model.ts';
 import type {ModelCheckPort as ModelPort,CheckedIntent,IntentType,QueryExprType,QueryOperation} from './model.ts';
 import {parse,Fault,type FaultDetails,type Node} from './syntax.ts';
 import {MAX_RESULT_ROWS,MAX_PRESENTATION_ROWS,MAX_PIVOT_TABLE_COLUMNS,type Plan,type ResultContract,type Ordering} from './plan.ts';
@@ -728,7 +728,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    if(binding.name==='out'||aliases.has(binding.name))err(binding,'Duplicate or reserved node alias '+binding.name);
    const call=binding.value;
    if(call.k!=='call'||call.name!=='from'||call.args.length!==1||call.args[0].k!=='ref'||call.args[0].path.length!==1)err(binding,'from requires an exported static Dataset symbol in query_remote!');
-   const symbol=call.args[0].path[0],dataset=Object.hasOwn(model!.datasets,symbol)?model!.datasets[symbol]:undefined;
+   const symbol=call.args[0].path[0],dataset=findDataset(model!,symbol);
    if(!dataset)return err(call.args[0],'Unknown model Dataset symbol '+symbol);
    const index=nodes.length;aliases.set(binding.name,index);const node={kind:'node' as const,index,id:'node_'+index,dataset};nodes.push(node);modelLocations.set(node,call.args[0]);
   }
@@ -823,7 +823,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
      }
     }
     const left=expression(value.left),right=expression(value.right);
-    const exprType=(e:QueryExprType)=>e.kind==='member'?present(e.member.type):e.kind==='parameter'||e.kind==='literal'?present(e.type):e.kind==='unary'&&e.op==='-'?exprType(e.value):undefined;
+    const exprType=(e:QueryExprType):Type|undefined=>e.kind==='member'?present(e.member.type):e.kind==='parameter'||e.kind==='literal'?present(e.type):e.kind==='unary'&&e.op==='-'?exprType(e.value):undefined;
     const a=exprType(left),b=exprType(right);
     if(a&&b&&['==','!=','<','>','<=','>='].includes(value.op)&&
      (numericNewtypeConstructor(a,b)||numericNewtypeConstructor(b,a))){
@@ -855,13 +855,19 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     if(a===undefined||b===undefined)err(step,'connect endpoints must be declared model nodes');
     if(step.name==='exists')steps.push({kind:'exists',relation:r!,from:a!,to:b!,predicate:expression(predicate)});
     else steps.push({kind:'connect',relation:r!,from:a!,to:b!});
+   }else if(step.name==='cast_as'){
+    const [target]=step.args;
+    if(step.args.length!==1||target.k!=='ref'||target.path.length!==1)err(step,'cast_as requires a published model type symbol');
+    const symbol=target.path[0];
+    if(!(model!.castTargets?.has(symbol)??Object.hasOwn(model!.types??{},symbol)))err(target,'Unknown published cast target '+symbol);
+    steps.push({kind:'cast_as',target:symbol});
    }else if(branches&&['group_by','project'].includes(step.name)){
     const [record]=step.args;
     if(step.args.length!==1||record.k!=='object')err(step,step.name+' requires a record');
     const fields:Record<string,QueryExprType>=Object.create(null);
     for(const {name,value} of record.fields){
      if(Object.hasOwn(fields,name))err(value,'Duplicate field '+name);
-     if(value.k==='call'&&step.name==='project'&&['sum','count'].includes(value.name)){
+     if(value.k==='call'&&step.name==='project'&&['sum','count','device_count'].includes(value.name)){
       if(value.args.length!==(value.name==='sum'?1:0))err(value,'Use sum(column) or count()');
       fields[name]={kind:'call',name:value.name,args:value.args.map(expression)};
      }else fields[name]=expression(value);
@@ -1245,13 +1251,14 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    let shape!:CheckedIntent;try{shape=model!.check_type(intent,encoded);}catch(error){throw modelFailure(error,intent,d.value);}
    try{verifyReceipt(shape.receipt,expectedProof);}catch(e){err(d,(e as Error).message);}
    const projection=intent.steps.find(s=>s.kind==='project');
-   if(!intent.branches&&(projection?.kind!=='project'||projection.value.kind!=='record'))return err(d,'Model query requires a named record projection');
+   const cast=intent.steps.findLast(step=>step.kind==='cast_as');
+   if(!cast&&!intent.branches&&(projection?.kind!=='project'||projection.value.kind!=='record'))return err(d,'Model query requires a named record projection');
    const expectedFields=projection?.kind==='project'&&projection.value.kind==='record'?Object.entries(projection.value.fields):[];
    const actualFields=Object.entries(shape.element.fields??{});
    const presence=modelPresence(intent.root,intent.pair,intent.steps,intent.nodes.length);
    const distinctCount=intent.steps.at(-1)?.kind==='count_distinct';
    if(distinctCount&&(shape.container!=='table'||shape.maxRows!==1||actualFields.length!==1||actualFields[0][0]!=='count'||!same(actualFields[0][1],scalar('Int'))))err(d,'Model result must be a single count column');
-   if(!distinctCount&&!intent.branches&&(shape.element.kind!=='schema'||actualFields.length!==expectedFields.length||expectedFields.some(([name,value],i)=>(()=>{const nonnull=value.kind==='call'&&value.name==='not_none',member=nonnull&&value.kind==='call'?value.args[0]:value;if(member.kind!=='member'&&member.kind!=='utc_bucket'&&member.kind!=='calendar_bucket'&&member.kind!=='to_datetime_utc')return true;const base=member.kind==='utc_bucket'||member.kind==='calendar_bucket'||member.kind==='to_datetime_utc'?(member.member.type.kind==='option'?optional(scalar('DateTimeUtc')):scalar('DateTimeUtc')):member.member.type;const expected=nonnull?present(base):member.member.kind==='dimension'&&presence.get(member.node)?optional(base):base;return actualFields[i]?.[0]!==name||!same(actualFields[i][1],expected);})())))err(d,'Model result Schema does not match the authored projection names, business types and nullability');
+   if(!cast&&!distinctCount&&!intent.branches&&(shape.element.kind!=='schema'||actualFields.length!==expectedFields.length||expectedFields.some(([name,value],i)=>(()=>{const nonnull=value.kind==='call'&&value.name==='not_none',member=nonnull&&value.kind==='call'?value.args[0]:value;if(member.kind!=='member'&&member.kind!=='utc_bucket'&&member.kind!=='calendar_bucket'&&member.kind!=='to_datetime_utc')return true;const base=member.kind==='utc_bucket'||member.kind==='calendar_bucket'||member.kind==='to_datetime_utc'?(member.member.type.kind==='option'?optional(scalar('DateTimeUtc')):scalar('DateTimeUtc')):member.member.type;const expected=nonnull?present(base):member.member.kind==='dimension'&&presence.get(member.node)?optional(base):base;return actualFields[i]?.[0]!==name||!same(actualFields[i][1],expected);})())))err(d,'Model result Schema does not match the authored projection names, business types and nullability');
    for(const b of d.value.editorBindings??[]){
     const node=intent.nodes[d.value.bindings.findIndex((v:Node)=>v.name===b.path[0])];
     const type=b.path[0]==='out'?shape.element:node?{kind:'schema',fields:Object.fromEntries(Object.entries(node.dataset.members).map(([key,m])=>[key,m.type]))} as Type:undefined;

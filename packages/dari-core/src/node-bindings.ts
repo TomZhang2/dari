@@ -1,5 +1,5 @@
 import {Fault,type Node} from './syntax.ts';
-import type {ModelCheckPort as ModelPort,DatasetSymbol} from './model.ts';
+import {findDataset,type ModelCheckPort as ModelPort,type DatasetSymbol} from './model.ts';
 
 // Postfix bindings name nodes, while the expression continues to carry a plan.
 // Lower to the same explicit endpoints consumed by the model proof ABI.
@@ -18,8 +18,8 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
  }
  function dataset(call:Node):DatasetSymbol{
   const arg=call.args[0];
-  if(call.args.length!==1||arg.k!=='ref'||arg.path.length!==1||!model||!Object.hasOwn(model.datasets,arg.path[0]))return fail(call,'from requires a published Dataset symbol');
-  return model.datasets[arg.path[0]];
+  if(call.args.length!==1||arg.k!=='ref'||arg.path.length!==1||!model)return fail(call,'from requires a published Dataset symbol');
+  return findDataset(model,arg.path[0])??fail(call,'from requires a published Dataset symbol');
  }
  function chain(start:Node,steps:Node[]){
   const bound=start.k==='alias'?start:undefined,first=bound?.value??start;
