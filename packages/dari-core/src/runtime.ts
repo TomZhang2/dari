@@ -66,7 +66,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
  function remote(name:string):SqlRow[]{
   const cached=remoteRows.get(name);if(cached)return cached;
   const b=p.bindings.get(name)!,bound=b.result?.maxRows;
-  if(bound===undefined||bound>MAX_RESULT_ROWS)throw Error('Remote execution requires a proven bound <= '+MAX_RESULT_ROWS+': '+name);
+  if(bound===undefined||bound>MAX_RESULT_ROWS&&!b.lineSample)throw Error('Remote execution requires a proven bound <= '+MAX_RESULT_ROWS+': '+name);
   const parameters=b.parameters!.map(value),startedAt=new Date().toISOString(),start=performance.now();queries++;
   const result=model!.execute(b.modelPlan,parameters,b.includeTotal);
   const expected=Object.entries(b.result!.element.fields!).map(([name,t])=>({name,...storage(t)}));
@@ -94,7 +94,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   if(result.pivot!==undefined)throw Error('Unexpected pivot payload: '+name);
   if(b.includeTotal){
    const total=result.total;
-   if(total===undefined||!Number.isSafeInteger(total)||total<0||result.rows.length!==Math.min(b.ast.steps.at(-1).args[0].value,total))throw Error('Model transform contradicts published total row count: '+name);
+   if(total===undefined||!Number.isSafeInteger(total)||total<0||result.rows.length!==Math.min(b.previewLimit??b.ast.steps.at(-1).args[0].value,total))throw Error('Model transform contradicts published total row count: '+name);
    tableTotals.set(name,total);
   }
   const fields=b.result!.element.fields!;
@@ -359,6 +359,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
  }
  type FigureNumbers={charts:number;tables:number};
  const answerNumbers:FigureNumbers={charts:0,tables:0};
+ const samplingNote='每条曲线最多展示 60 个采样点，保留时间窗口内各序列的首尾观测。';
  const figureLabel=(kind:'chart'|'table',numbers:FigureNumbers)=>kind==='table'?'表 '+(++numbers.tables):'图 '+(++numbers.charts);
  function reportNode(n:Node,numbers:FigureNumbers):string {
   if(n.k==='literal')return html(n.value);
@@ -375,7 +376,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   if(n.checkedSpec||n.name==='ColumnChart'){
    const figure=renderChart(n);
    const label=figureLabel(figure.kind,numbers);recordData((figure.kind==='table'?'tables/':'figures/')+(figure.kind==='table'?numbers.tables:numbers.charts),figure.dataText??(figure.kind==='table'?figure.content:''));
-   return '<figure>'+(figure.kind==='table'?figure.html:figure.content)+'<figcaption><span class="item-no">'+label+'</span>'+html(figure.title??'')+'</figcaption></figure>';
+   return '<figure>'+(figure.kind==='table'?figure.html:figure.content)+'<figcaption><span class="item-no">'+label+'</span>'+html(figure.title??'')+(n.checkedDataBinding&&p.bindings.get(n.checkedDataBinding)?.lineSample?'<p>'+html(samplingNote)+'</p>':'')+'</figcaption></figure>';
   }
   const tag=n.name==='Report'?'article':n.name;
   const attributes=Object.entries(attrs).filter(([key])=>n.name!=='Report'||key!=='title').map(([key,node]:[string,any])=>' '+key+'="'+html(node.value)+'"').join('');
@@ -425,8 +426,8 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   return labels;
  }
  function renderChart(n:Node):import('./host.ts').FigureOutput {
-  const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
-  for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>MAX_PRESENTATION_ROWS||(!b.pivot&&binding(ref(key)).length>MAX_PRESENTATION_ROWS))throw Error('Presentation requires a proven and actual bound <= '+MAX_PRESENTATION_ROWS);}
+  const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>key==='data'&&n.checkedDataBinding?n.checkedDataBinding:a[key].path[0];
+  for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));const limit=b?.lineSample?b.result!.maxRows!:MAX_PRESENTATION_ROWS;if(b?.result?.maxRows===undefined||b.result.maxRows>limit||(!b.pivot&&binding(ref(key)).length>limit))throw Error('Presentation requires a proven and actual bound <= '+MAX_PRESENTATION_ROWS);}
   const withTotal=(figure:import('./host.ts').FigureOutput):import('./host.ts').FigureOutput=>{
    if(figure.kind!=='table')return figure;
    const {fetched_count,total_count}=tableCounts(ref('data'));
@@ -488,7 +489,11 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
      row[pivot.values]=pivotCell(raw[i][pivot.values]);
     }
    }
-   try{return withTotal(p.host.renderFigure(n.name,presentationSpec(n),data,n.checkedFields,nodes));}
+   try{
+    const figure=withTotal(p.host.renderFigure(n.name,presentationSpec(n),data,n.checkedFields,nodes));
+    if(!input.lineSample)return figure;
+    return {...figure,dataText:samplingNote+'\n\n'+(figure.dataText??'')};
+   }
    catch(error){
     const asset=[...p.bindings].filter(([,b])=>b.kind==='tree'&&b.ast.root.at<=n.at).sort((a,b)=>b[1].ast.root.at-a[1].ast.root.at)[0]?.[0];
     const message=n.name+'(data = '+ref('data')+'): '+(error as Error).message;
@@ -528,7 +533,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   if(n.checkedSpec||n.name==='ColumnChart'){
    const figure=renderChart(n),label=figureLabel(figure.kind,numbers),caption=label+(figure.title?'：'+figure.title:'');recordData((figure.kind==='table'?'tables/':'figures/')+(figure.kind==='table'?numbers.tables:numbers.charts),figure.dataText??(figure.kind==='table'?figure.content:''));
    if(figure.kind==='table')return '**'+md(caption)+'**\n\n'+figure.content;
-   const name='chart_'+(++chartSerial);artifacts[name+'.svg']=figure.content;return '!['+md(caption)+']('+name+'.svg)\n\n'+md(caption);
+   const name='chart_'+(++chartSerial);artifacts[name+'.svg']=figure.content;return '!['+md(caption)+']('+name+'.svg)\n\n'+md(caption)+(n.checkedDataBinding&&p.bindings.get(n.checkedDataBinding)?.lineSample?'\n\n'+samplingNote:'');
   }
 
   const children=()=>n.children.map((c:Node)=>render(c,numbers)).join(['p','span','a','code','pre','li','h1','h2','h3','strong','em'].includes(n.name)?'':'\n\n');

@@ -16,7 +16,7 @@ export type {Plan} from './plan.ts';
 import {primaryCodecs} from './primary-codecs.ts';
 import type {HostPort} from './host.ts';
 export type Type={kind:string;name?:string;modelLogical?:string;displayName?:string;semantic?:string;presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
-export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;plan?:Plan;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;includeTotal?:boolean;parameters?:Node[];result?:ResultContract};
+export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;plan?:Plan;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;includeTotal?:boolean;previewLimit?:number;lineSample?:boolean;parameters?:Node[];result?:ResultContract};
 export type CheckedReference={at:number;path:string[];type:Type;rootType:Type;symbol?:string};
 export type CheckedTreeNode={at:number;name:string;contract?:ComponentContract;attributes:{at:number;name:string;type?:Type}[]};
 export type Program={treeNodes:CheckedTreeNode[];references:CheckedReference[];types:Map<string,Type>;bindings:Map<string,Binding>;answer:string;source:string;warnings:import('./diagnostics.ts').Diagnostic[];model?:ModelPort;modelContractId?:string;modelImplementationId?:string;contextType?:Type;contextContractId?:string;host?:HostPort};
@@ -97,6 +97,13 @@ export function analyze(source:string,model?:ModelPort,options:CheckOptions={}):
 function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:boolean;contextType?:Type;contextContractId?:string;host?:HostPort}={},diagnostics=new DiagnosticCollector(),partial=false):Program{
  const p:Program={treeNodes:[],references:[],types:new Map(Object.entries(builtinTypes)),bindings:new Map(),answer:'answer',source,warnings:[],model,modelContractId:model?.contractId,modelImplementationId:model?.implementationId,contextType:options.contextType,contextContractId:options.contextContractId,host:options.host};
  const failed=new Set<string>();let asset:string|undefined;
+ const figureOnly=new Set<string>();
+ function requireMaterializable(name:string,at:Node){
+  if(figureOnly.has(name))err(at,'Remote execution requires a proven result bound for local materialization',{
+   code:'query-bound',reason:name+' 只能直接用于支持有界取数的图表',
+   suggestion:'在远端完成全量计算，或按业务口径用 order_by(...) |> top(n) 建立可物化的上界'
+  });
+ }
  const remoteInputs=new Map<string,{intent:IntentType;take?:Node;complete?:boolean}>();
  function probeRemote(intent:IntentType):CheckedIntent|undefined {
   try {
@@ -395,6 +402,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
  }
  function assign(n:Node,wanted:Type,env:Record<string,Type>={}){const got=infer(n,env);if(!compatible(wanted,got))err(n,'Expected '+show(wanted)+'; got '+show(got),mismatchDetails(wanted,got));}
  function infer(n:Node,env:Record<string,Type>={},aggregate=false,groupKeys=new Set<string>()):Type{
+  if(n.k==='ref'&&!Object.hasOwn(env,n.path[0]))requireMaterializable(n.path[0],n);
   if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])&&
      !Object.hasOwn(env,n.path[0])&&p.bindings.get(n.path[0])?.type.kind==='table'){
    return n.resolvedType=scalar('Int');
@@ -562,6 +570,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    const name=b.value.args[0].path[0],t=p.bindings.get(name)?.type;
    if(!t&&failed.has(name))throw new UpstreamTypeUnavailable();
    if(t?.kind!=='table')err(b,'from requires Table(Schema)');
+   requireMaterializable(name,b.value.args[0]);
    aliases.set(b.name,{binding:name,type:t!.inner!});
   }
   const setKinds:Record<string,NonNullable<Plan['setOp']>>={union:'UNION',union_all:'UNION ALL',intersect:'INTERSECT',except:'EXCEPT'};
@@ -1085,9 +1094,36 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   if(p.host&&n.name==='ColumnChart')err(n,'Unknown component '+n.name+'; available figure components: '+p.host.components.join(', '));
   const attrs:Record<string,Node>=Object.create(null);for(const a of n.attrs){if(Object.hasOwn(attrs,a.name))err(a,'Duplicate attribute '+a.name);attrs[a.name]=a.value;}
   function presentationBound(key:string,binding:Binding):Fault|undefined {
-   const maxRows=binding.result?.maxRows;
-   if(maxRows!==undefined&&maxRows<=MAX_PRESENTATION_ROWS)return;
    const ref=attrs[key],name=ref.path[0];
+   const remote=remoteInputs.get(name);
+   if(key==='data'&&n.checkedDataBinding)return;
+   if(n.name==='Table'&&key==='data'&&!binding.pivot&&figureOnly.has(name)&&remote){
+    const limit=20;
+    const intent=remote.intent;
+    if(intent.steps.at(-1)?.kind!=='order_by')return new Fault(
+     'Table preview requires order_by with a stable business key',ref.at,{code:'presentation-order'});
+    const last=intent.steps.at(-1)!;
+    const page:IntentType={...intent,steps:[...intent.steps,{kind:'take',count:limit,id:'step_'+intent.steps.length}]};
+    modelLocations.set(page,binding.ast);
+    modelLocations.set(page.steps.at(-1)!,modelLocations.get(last)??binding.ast);
+    const encoded=encodeIntent(page,sourceEvidence);
+    let shape:CheckedIntent;
+    try{
+     shape=model!.check_type(page,encoded);
+     verifyReceipt(shape.receipt,proofTarget(page,model!.contractId,encoded));
+    }catch(error){throw modelFailure(error,page,ref);}
+    if(!shape.hasTotal||shape.container!=='table'||shape.pivot||
+       !same(shape.element,binding.result!.element)||!Number.isSafeInteger(shape.maxRows)||
+       shape.maxRows!<0||shape.maxRows!>limit)return new Fault(
+     'Model cannot provide a bounded Table preview and exact total',ref.at,{code:'presentation-bound'});
+    const preview='@figure/'+n.at;
+    p.bindings.set(preview,{...binding,internal:true,modelPlan:shape.plan,includeTotal:true,previewLimit:limit,
+     result:{...binding.result!,maxRows:shape.maxRows}});
+    n.checkedDataBinding=preview;
+    return;
+   }
+   const maxRows=figureOnly.has(name)?undefined:binding.result?.maxRows;
+   if(maxRows!==undefined&&maxRows<=MAX_PRESENTATION_ROWS)return;
    const current=maxRows===undefined?'尚未证明行数上界':'已证明至多 '+maxRows+' 行';
    return new Fault(n.name+' input '+key+' ('+name+') requires a proven bound <= '+MAX_PRESENTATION_ROWS,ref.at,{
     code:'presentation-bound',
@@ -1121,10 +1157,28 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    const allowed=['data','nodes','spec',...(attrs.spec?[]:['x','value','series','title','style','layout','allow_no_data','value_min','unit','x_label','value_label','formats','x_axis'])];
    settle(n.attrs,(attribute:Node)=>{if(!allowed.includes(attribute.name))err(attribute,'Unknown figure attribute '+attribute.name+' on '+n.name+'; chart configuration belongs in spec = {...}');});
    const data=binding('data'),nodes=attrs.nodes?binding('nodes'):undefined,fields={...data.type.inner!.fields!};
+   const spec=attrs.spec?figureSpec(attrs.spec,fields,n,env):figureSpec({k:'object',at:n.at,fields:Object.entries(attrs).filter(([key])=>!['data','nodes'].includes(key)).map(([name,value])=>({k:'field',name,value,at:value.at}))},fields,n,env);
+   if(n.name==='LineChart'&&!data.pivot&&data.kind==='model'&&figureOnly.has(attrs.data.path[0])&&model?.sampleLine){
+    const input=data.result!.element.fields!;
+    const x=typeof spec.x==='string'?input[spec.x]:undefined;
+    const series=typeof spec.series==='string'?input[spec.series]:undefined;
+    const maxSeries=spec.series==null?1:series?.kind==='option'?undefined:series?.codec?.variants?.length;
+    if(!x||x.kind==='option'||maxSeries===undefined||maxSeries<1||maxSeries>12)err(attrs.spec??attrs.data,
+     'LineChart sampling requires a nonnullable projected x and at most 12 provable series',{
+      code:'presentation-bound',suggestion:'使用直接投影的时间列和封闭枚举系列。系列较多时，先按业务口径明确要比较的系列'
+     });
+    const points=60;
+    const preview='@figure/'+n.at;
+    let plan:unknown;
+    try{plan=model.sampleLine(data.modelPlan,{x:spec.x as string,series:typeof spec.series==="string"?spec.series:undefined,points,maxSeries:maxSeries!});}
+    catch(error){err(attrs.data,(error as Error).message,{code:'presentation-bound'});}
+    p.bindings.set(preview,{...data,internal:true,modelPlan:plan,lineSample:true,includeTotal:false,
+     result:{...data.result!,maxRows:points*maxSeries!,ordering:[]}});
+    n.checkedDataBinding=preview;
+   }
    const dataBound=presentationBound('data',data);
    if(dataBound)finding(dataBound);
    if(nodes){const nodesBound=presentationBound('nodes',nodes);if(nodesBound)finding(nodesBound);}
-   const spec=attrs.spec?figureSpec(attrs.spec,fields,n,env):figureSpec({k:'object',at:n.at,fields:Object.entries(attrs).filter(([key])=>!['data','nodes'].includes(key)).map(([name,value])=>({k:'field',name,value,at:value.at}))},fields,n,env);
    if(data.pivot){
     for(const [option,field] of [['x',data.pivot.index],['series',data.pivot.columns],['value',data.pivot.values]]){
      if(spec[option]!==undefined&&spec[option]!==field)err(attrs.spec??n,'Pivot LineChart '+option+' must use '+field);
@@ -1240,10 +1294,23 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   else if(d.value.k==='query'){
    if(!model)err(d,'query requires a model type/transform adapter');
    const intent=modelQuery(d.value,parameters);
-   const encoded=encodeIntent(intent,sourceEvidence);
-   const expectedProof=proofTarget(intent,model!.contractId,encoded);
-   let shape!:CheckedIntent;try{shape=model!.check_type(intent,encoded);}catch(error){throw modelFailure(error,intent,d.value);}
-   try{verifyReceipt(shape.receipt,expectedProof);}catch(e){err(d,(e as Error).message);}
+   let deferredOrder=false;
+   let shape!:CheckedIntent;
+   try{
+    const encoded=encodeIntent(intent,sourceEvidence);
+    shape=model!.check_type(intent,encoded);
+    verifyReceipt(shape.receipt,proofTarget(intent,model!.contractId,encoded));
+   }catch(error){
+    if(d.remoteSplit||intent.steps.at(-1)?.kind!=='order_by')throw modelFailure(error,intent,d.value);
+    // Some models require a terminal limit on ordered queries. The Table
+    // consumer checks the order together with its own limit before execution.
+    const population={...intent,steps:intent.steps.slice(0,-1)};
+    modelLocations.set(population,d.value);
+    const populationShape=probeRemote(population);
+    if(!populationShape)throw modelFailure(error,intent,d.value);
+    shape=populationShape;
+    deferredOrder=true;
+   }
    const projection=intent.steps.find(s=>s.kind==='project');
    if(!intent.branches&&(projection?.kind!=='project'||projection.value.kind!=='record'))return err(d,'Model query requires a named record projection');
    const expectedFields=projection?.kind==='project'&&projection.value.kind==='record'?Object.entries(projection.value.fields):[];
@@ -1313,7 +1380,8 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    if(take?.kind==='take'&&(shape.maxRows===undefined||shape.maxRows>take.count))err(d,'Model result bound exceeds the authored take('+take.count+')');
    if(shape.element.kind!=='schema'||shape.maxRows!==undefined&&(!Number.isInteger(shape.maxRows)||shape.maxRows<0))err(d,'Model query must publish a record Schema and valid result bound');
    for(const t of Object.values(shape.element.fields!)){const base=present(t);if(!['scalar','nominal'].includes(base.kind))err(d,'Model columns must be logical scalars');}
-   if(shape.maxRows===undefined||shape.maxRows>MAX_RESULT_ROWS){
+   if(!d.remoteSplit&&(deferredOrder||shape.maxRows===undefined||shape.maxRows>MAX_RESULT_ROWS))figureOnly.add(d.name);
+   if(d.remoteSplit&&(shape.maxRows===undefined||shape.maxRows>MAX_RESULT_ROWS)){
     const split:Node|undefined=d.remoteSplit;
     const status=shape.maxRows===undefined?'尚未证明行数上界':'已证明至多 '+shape.maxRows+' 行，超出远端上限';
     const measureAliases=new Set(expectedFields.flatMap(([name,value])=>
@@ -1350,7 +1418,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   else if(d.value.k==='tree'){t=tree(d.value.root);kind='tree';}
   else t=infer(d.value);
   if(!d.internal){
-   if(kind==='model'||d.remoteBoundary){
+   if(d.remoteBoundary&&kind!=='model'){
     const bound=plan?.result.maxRows??modelShape?.maxRows;
     if(bound===undefined||bound>MAX_RESULT_ROWS)err(d,'Remote query data node requires a proven result bound <= '+MAX_RESULT_ROWS,{code:'query-bound',reason:'query_remote! 是远端取数边界，不能将无上界结果交给本地查询再截断',suggestion:'在本查询返回前按业务口径 order_by(...) |> top(n)，n <= 500；全表单行聚合或已有有限输入的推导上界也可成立。本地 query! 可以组合无界 SQL 计划，但物化与展现前必须证明有界'});
    }

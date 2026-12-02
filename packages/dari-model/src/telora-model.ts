@@ -8,6 +8,7 @@ import type {ModelCheckPort,IntentType,MemberSymbol,DatasetSymbol,RelationSymbol
 import {MODEL_ABI_VERSION,type EncodedIntent,type ProofReceipt} from '@local/dari-core';
 import type {Type} from '@local/dari-core';
 import {primaryCodecs} from '@local/dari-core/codecs';
+import {lineSampleSql} from './line-sample.ts';
 import type {ModelDialect} from './dialect.ts';
 
 type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:string;storage:string;nullable:boolean;sum_source?:string|null}&Partial<import("../../dari-core/src/model.ts").MemberCapabilities>;
@@ -96,10 +97,22 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         if(Object.hasOwn(datasets,item.symbol))throw Error('Ambiguous published Dataset '+item.symbol);
         datasets[item.symbol]={kind:'dataset',id:item.id,symbol:item.symbol,members};
     }
+    type BoundPlan={checked:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
     const model:ModelCheckPort={
         contractId:contract.contract_id,
         implementationId,
         datasets,types,relations:Object.fromEntries(contract.relations.map(r=>[r.symbol,{...r,kind:'relation' as const}])),
+        sampleLine(plan,sample){
+            if(dialect==='Uql')throw Error('LineChart automatic sampling is unavailable for the UQL dialect');
+            const input=plan as BoundPlan;
+            const checked=input.checked;
+            const columns=checked.columns.map(column=>column.name);
+            if(checked.container!=='table'||checked.pivot||!columns.includes(sample.x)||
+               sample.series!==undefined&&!columns.includes(sample.series))throw Error('LineChart cannot sample this remote result');
+            return {...input,checked:{...checked,
+                sql:lineSampleSql(checked.sql,columns,sample),
+                max_rows:sample.points*sample.maxSeries}};
+        },
         check_type(intent:IntentType,encoded:EncodedIntent){
             const start=performance.now();
             const checked:WireTemplate=request('ontology/model',{method:'transform',input:{intent:encoded.wire,dialect}},encoded.origins.map(o=>({...o,path:['input','intent',...o.path]})),encoded.digest);
@@ -111,7 +124,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         }
     };
     function bind(plan:unknown,parameters:unknown[],total=false){
-            const {checked,constants,parameterTypes}=plan as {checked:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
+            const {checked,constants,parameterTypes}=plan as BoundPlan;
             const bindings:any[]=[];
             // Scan SQL tokens: placeholders in quoted text/comments are not bindings.
             // PostgreSQL reuses `$n` handles, SQLite renders `?n` handles, and the protocol

@@ -50,12 +50,14 @@ export type ProofReceipt={contractId:string;inputDigest:string;consumedStepIds:s
 export type ModelShape = {element:Type;container:'table'|'option';maxRows?:number;pivot?:PivotOptions};
 export type CheckedIntent = ModelShape & {plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
 export type ResultColumn = {name:string;type:string;nullable:boolean};
+export type LineSample = {x:string;series?:string;points:number;maxSeries:number};
 export type ModelCheckPort = {
     contractId:string;
     implementationId:string;
     types?:Record<string,Type>;
     datasets:Record<string,DatasetSymbol>;
     relations?:Record<string,RelationSymbol>;
+    sampleLine?(plan:unknown,sample:LineSample):unknown;
     check_type(intent:IntentType,encoded:EncodedIntent):CheckedIntent;
 };
 /** Backend rows use the published column encoding; execution never re-plans the query. */

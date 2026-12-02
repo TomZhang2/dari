@@ -103,3 +103,31 @@ console.log('Remote boundary: opaque non-SQL execution, lazy imports, shared cac
   assert.equal(warning(full+localSum),false);
  }finally{db.close();}
 }
+
+{
+ const f=fixture(Array.from({length:27},(_,i)=>sample(String(i).padStart(2,'0'))));
+ try {
+  const checkType=f.model.check_type;
+  f.model.check_type=(intent,encoded)=>{
+   if(intent.steps.at(-1)?.kind==='order_by')throw Error('model order_by requires terminal take');
+   return {...checkType(intent,encoded),hasTotal:true};
+  };
+  const execute=f.model.execute;
+  f.model.execute=(plan,parameters,includeTotal)=>{
+   const result=execute(plan,parameters,includeTotal);
+   if(!includeTotal)return result;
+   return {...result,total:result.rows.length,rows:result.rows.slice(0,result.max_rows)};
+  };
+  const source=remote(3,'id:a.id').replace(' |> top(3)','');
+  const result=f.run(source+answer('Table(data=raw),Table(data=raw)'));
+  assert.match(result.answer,/共 27 条，展示 20 条/);
+  assert.equal(f.trace.calls,2);
+  assert.equal(f.trace.imports,0);
+  assert.equal(result.values.raw,undefined);
+  const local='data rows=query! {from(raw).as!(r) |> project({id:r.id}) |> top(1)};';
+  assert.throws(()=>check(source+local+answer('Table(data=raw)'),f.model),/bound for local materialization/);
+  const metadata='data count=raw.total_count;';
+  assert.throws(()=>check(source+metadata+answer('Table(data=raw)'),f.model),/bound for local materialization/);
+  assert.throws(()=>check(source.replace(' |> order_by(asc(r.id))','')+answer('Table(data=raw)'),f.model),/stable business key/);
+ }finally{f.db.close();}
+}
