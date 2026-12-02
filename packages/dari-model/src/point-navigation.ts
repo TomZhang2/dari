@@ -88,6 +88,30 @@ export function routePoints(graph:SemanticGraph,args:Record<string,any>){
     paths:paths.slice(0,maxPaths),truncated:paths.length>maxPaths,status
   });
 
+  if(args.from===args.to&&!via.length&&index.get(args.from)?.kind==='Dataset'){
+    const dataset=graph.datasets[decodeURIComponent(args.from.slice('datasets/'.length))];
+    const identitySubjects=(fact:Record<string,unknown>|undefined)=>{
+      if(!Array.isArray(fact?.subjects)||!Array.isArray(fact.grain)||fact.grain.length!==1)return [];
+      const [grain]=fact.grain;
+      return fact.subjects.filter(subject=>typeof subject?.field==='string'&&typeof subject?.entity==='string'&&
+        decodeURIComponent(subject.field.split('/').at(-1)!)===grain).map(subject=>semanticId(subject.entity));
+    };
+    const subjects=new Set(identitySubjects(dataset));
+    const peers=new Set([...index.values()].filter(point=>{
+      if(point.kind!=='Dataset')return false;
+      const peer=graph.datasets[decodeURIComponent(point.id.slice('datasets/'.length))];
+      return identitySubjects(peer).some(subject=>subjects.has(subject));
+    }).map(point=>point.id));
+    peers.add(args.from);
+    const seen=new Set<string>();
+    for(const source of peers)for(const {edge} of adjacency.get(source)??[]){
+      if(!peers.has(edge.from)||!peers.has(edge.to)||seen.has(edge.relation))continue;
+      seen.add(edge.relation);
+      paths.push({nodes:[edge.from,edge.to],edges:[edge]});
+    }
+    if(paths.length)return result('connected');
+  }
+
   function distances(destinations:Set<string>){
     const queue=[...destinations];
     const distance=new Map(queue.map(node=>[node,0]));

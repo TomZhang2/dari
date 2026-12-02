@@ -65,7 +65,12 @@ function numericNewtypeConstructor(target:Type,input:Type):string|undefined {
   input.kind==='scalar'&&['Int','Float'].includes(input.name??'')&&
   ['Int','Float'].includes(target.inner.name??'')&&compatible(target.inner,input))return target.name;
 }
+function comparesReferenceAndIdentity(left:Type,right:Type):boolean {
+ const reference=present(left).displayName??'';
+ return reference==='Reference('+show(present(right))+')';
+}
 function comparisonSuggestion(left:Type,right:Type):string {
+ if(comparesReferenceAndIdentity(left,right)||comparesReferenceAndIdentity(right,left))return '用 dari_kg_routes 查找实体关系，再用 connect(Relation) 关联';
  const constructor=numericNewtypeConstructor(present(left),present(right))??
   numericNewtypeConstructor(present(right),present(left));
  return constructor?'用 '+constructor+'(...) 显式构造同一业务类型的比较值':'比较同一业务类型的值；时间表示不同则先显式转换到同一时间类型';
@@ -368,6 +373,12 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    suggestion:'只按对端条件筛选时用 exists(Relation, from_node, to_node, peer_predicate)。若每行应代表一对关联身份，可尝试分别按两侧身份分组，并通过模型检查确认投影有效。'
   });
   if(/correlated EXISTS/.test(message))return new Fault(message,query.at,{stage:'model',code:'relation-grain',reason:'关联可能使聚合来源的同一行被重复计入',suggestion:'如果关联只用于筛选根节点，使用 exists(Relation, from_node, to_node, peer_predicate)，再投影根节点的度量'});
+  if(/^union_all branch .*requires cast_as/.test(message))return new Fault(message,focus?.start??query.at,{
+   stage:'model',code:'union-alignment',suggestion:'在各分支筛选后用同一个模型目标执行 cast_as，再投影要合并的列'
+  });
+  if(/^union_all branch .*Schema mismatch/.test(message))return new Fault(message,focus?.start??query.at,{
+   stage:'model',code:'union-schema',suggestion:'按诊断对齐各分支的投影列名、顺序和业务类型'
+  });
   if(/direct member reference/.test(message))for(const step of intent.steps)if(step.kind==='project'&&step.value.kind==='record')for(const expr of Object.values(step.value.fields))if(expr.kind!=='member')return new Fault(message,modelLocations.get(expr)?.at??query.at,{stage:'model',code:'model-projection',reason:'模型仅证明已发布成员及明确支持的时间转换、not_none 投影',suggestion:'query_remote! 投影需要的成员，后续 query! 处理派生表达式；保持聚合前后筛选口径不变'});
   return new Fault(message,query.at,{stage:'model',code:'model-capability',reason:'模型未能证明该查询满足已发布的领域能力',suggestion:'根据模型拒绝原因及 模型集成发布的符号与类型契约 契约修正；不要删除筛选、关系或业务类型以绕过校验'});
  }
