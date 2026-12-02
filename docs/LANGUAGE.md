@@ -50,7 +50,9 @@ data topname = query_remote! {
 
 ## 计算与展现
 
-同一模型的多个远端分支可以各自筛选、投影，再在一个 `query_remote!` 中用 `a |> union_all(b)` 合并。分支使用同名、同序、业务类型一致的列，可以用固定标量区分来源。合并保留重复行，任一分支可空的列在结果中也可空。合并后按结果列统一排序，再用 `top(N)` 或 `take(N)` 限制返回行数。`take(N)` 的总数覆盖所有分支的完整结果。
+同一模型的多个远端分支可以各自筛选、投影，再在一个 `query_remote!` 中用 `a |> union_all(b)` 合并。分支使用同名、同序、业务类型一致的列，可以用固定标量区分来源。合并保留重复行，任一分支可空的列在结果中也可空。合并后按结果列统一排序，再用 `top(N)` 或 `take(N)` 限制返回行数。`take(N)` 的总数覆盖所有分支的完整结果。 如需按同一业务身份统计，可直接用 `merged |> count_distinct(merged.device_id)` 结束远端查询。它跨所有分支去重，忽略空值，并返回一行 `{count: Int}`。
+
+远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `unwrap_or!(row.status in [...], False)` 表达空值不匹配。
 
 
 有限算术、lookup、unwrap_or!、round、concat、case_when、is_some/is_none 和记录映射放在前序表达式或 query!。语言不开放手写函数、递归、循环和任意代码执行。tree! 组织组件、文本、引用和展示条件，UseValue 只接受 a.b.c 形式的直接标量引用。

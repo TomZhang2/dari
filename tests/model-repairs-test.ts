@@ -43,3 +43,10 @@ const row=analyze('data input=table([{n:1}]);data rows=query! {from(input) |> ta
 assert.equal(row.code,'plan-operator-context');assert.match(row.reason!,/已经是可选单行/);assert.match(row.suggestion!,/map_opt\(rows, \$\.field\)/);
 assert.throws(()=>check('data picked=take_opt();answer tree! {Answer []};'),/requires a query pipeline context/);
 console.log('Model repairs: located grouping guidance, stable identity versus reference, explicit nullable comparison and plan-context suggestions passed');
+
+const detail=rejected(ungrouped,'graph raw projection crosses a multiplying relation; declare row_grain association for explicit relationship rows, or use correlated EXISTS to retain root row grain');
+assert.equal(detail.code,'relation-detail-grain');
+assert.match(detail.suggestion!,/两侧身份/);
+const aggregate=rejected(ungrouped,'graph measure source may be multiplied by a joined relation; use correlated EXISTS for qualification');
+assert.equal(aggregate.code,'relation-grain');
+assert.match(aggregate.suggestion!,/度量/);

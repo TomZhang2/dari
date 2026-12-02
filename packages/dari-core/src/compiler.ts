@@ -116,7 +116,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   }
   return remote.complete;
  }
- function warnRemoteSample(input:Plan,operation:Node){
+ function warnRemoteSample(input:Plan,operation:Node,fields:Node[]=[]){
   const pending=[input],seen=new Set<Plan>(),takes=new Set<Node>();
   while(pending.length){
    const plan=pending.pop()!;
@@ -134,8 +134,31 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    at:operation.at,end:operation.end,asset,stage:'type',severity:'warning',code:'remote-take-incomplete',
    message:'本地 '+operation.name+' 依赖远端 take('+take.args[0].value+')，结果可能缺少未取回的记录',
    reason:'当前模型未证明远端筛选结果能在该取数上限内完整返回',
-   suggestion:'若题意针对完整范围，在远端取数前执行统计、去重或排名'
+   suggestion:remoteSumSuggestion(input,fields,take)??'若题意针对完整范围，在远端取数前执行统计、去重或排名'
   });
+ }
+ function remoteSumSuggestion(input:Plan,fields:Node[],take:Node):string|undefined {
+  const sourcePlan=input.kind==='group'?input.input:input;
+  if(sourcePlan?.kind!=='source'||sourcePlan.join||sourcePlan.sources?.length!==1)return;
+  const source=sourcePlan.sources[0];
+  const remote=remoteInputs.get(source.binding);
+  if(!remote||remote.take!==take||remote.intent.branches||remote.intent.pair)return;
+  const projection=remote.intent.steps.find(step=>step.kind==='project');
+  if(projection?.value.kind!=='record')return;
+  const suggestions=new Set<string>();
+  for(const field of fields){
+   const value=field.value,arg=value.args?.[0];
+   if(value.k!=='call'||value.name!=='sum'||arg?.k!=='ref'||arg.path.length!==2||arg.path[0]!==source.alias)continue;
+   const column=projection.value.fields[arg.path[1]];
+   if(column?.kind!=='member'||column.member.kind!=='dimension')continue;
+   const dataset=remote.intent.nodes[column.node].dataset;
+   const measures=Object.values(dataset.members).filter(member=>member.kind==='measure'&&
+    member.sumSource===column.member.id&&same(present(member.type),present(column.member.type)));
+   suggestions.add(measures.length
+    ?'要统计完整范围，可在远端取数前投影模型度量 '+measures.map(member=>dataset.symbol+'::'+member.symbol).join('、')
+    :'当前模型契约中未找到 '+dataset.symbol+'::'+column.member.symbol+' 对应的 Sum 度量。若需完整范围的远端求和，请补发该度量');
+  }
+  if(suggestions.size)return [...suggestions].join('。');
  }
  function requireRemoteSum(input:Plan,field:Node,output:Type){
   const value=field.value;
@@ -215,8 +238,29 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    const members=intent.steps.flatMap(step=>step.kind==='project'&&step.value.kind==='record'?Object.values(step.value.fields).flatMap(expr=>expr.kind==='call'&&expr.name==='not_none'?expr.args:[expr]).filter(expr=>expr.kind==='member'&&expr.member.kind==='dimension'):[]);
    const target=members.find(located)??(members.length===1?members[0]:undefined);
    if(target?.kind==='member'){
-    const alias=(hint(target) ?? 'node').split('.')[0]!,grouped=intent.steps.some(step=>step.kind==='group_by_identity'&&step.node===target.node);
-    return new Fault(message,modelLocations.get(target)?.at??query.at,{stage:'model',code:'model-grouping',expression:hint(target),reason:grouped?'该节点已经按身份分组，但模型未声明该身份能决定此字段；记录属性不自动成为身份属性':'该字段不是已发布的分类分组键，当前身份分组也未证明它唯一确定',suggestion:grouped?'使用该身份决定的已发布属性；若需要记录级字段，保留记录粒度或选择该字段允许的聚合，不任取一条记录':'若按 '+alias+' 的身份统计，在完整关联与筛选计划上写 let grouped = rows |> group_by_identity('+alias+');，再从 grouped |> project({...}) 继续；只有身份决定的属性可随同投影。已关联目标节点时优先使用其类型化身份；源节点的引用字段不自动成为目标身份的分组键'});
+    const alias=(hint(target)??'node').split('.')[0];
+    const active=intent.steps.flatMap(step=>step.kind==='group_by_identity'?[step.node]:[]);
+    const activeNames=active.map(node=>names.get(intent.nodes[node].id)??intent.nodes[node].dataset.symbol);
+    const grouped=active.includes(target.node);
+    const reason=grouped
+     ?'节点 '+alias+' 已经按身份分组，模型未证明该身份能确定字段 '+hint(target)+'。'
+     :active.length
+     ?'当前按 '+activeNames.join('、')+' 的身份分组。字段 '+hint(target)+' 属于 '+alias+'，模型未证明当前分组身份能确定该字段。'
+     :'当前没有显式身份分组。请选择结果中每行应代表的实体，再核对投影字段是否由该身份确定。';
+    const candidate=active.length===1&&!grouped?{
+     ...intent,steps:intent.steps.map(step=>step.kind==='group_by_identity'?{...step,node:target.node}:step)
+    }:undefined;
+    const verified=candidate&&probeRemote(candidate);
+    const suggestion=verified
+     ?'将 group_by_identity('+activeNames[0]+') 改为 group_by_identity('+alias+')，度量将按 '+alias+' 的身份计算。模型已验证当前投影可以保留。'
+     :grouped
+     ?'使用该身份决定的已发布属性；若需要记录级字段，保留记录粒度或选择该字段允许的聚合。'
+     :intent.nodes.length===1
+      ?'若每行应代表 '+alias+'，在 project 前使用 group_by_identity('+alias+')，度量将按该节点身份计算。源节点的引用字段不自动成为目标身份。'
+      :'按期望的结果实体选择 group_by_identity(...)。按不同节点分组会改变度量统计的粒度；通过模型检查确认同一结果中可以保留哪些字段。';
+    return new Fault('维度 '+hint(target)+' 无法用于当前分组',modelLocations.get(target)?.at??query.at,{
+     stage:'model',code:'model-grouping',expression:hint(target),reason,suggestion
+    });
    }
   }
   if(/Predicate requires Bool; got Option\(Bool\)|Nullable filter parameter requires/.test(message)){
@@ -318,6 +362,11 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    const value=term.value,expr=value.kind==='output'?intent.steps.flatMap(s=>s.kind==='project'&&s.value.kind==='record'?[s.value.fields[value.name]]:[])[0]:value;
    if(expr?.kind==='member'&&present(expr.member.type).codec?.variants&&!present(expr.member.type).codec?.order?.length)return new Fault(message,modelLocations.get(term.value)?.at??query.at,{stage:'model',code:'business-ordering',reason:'该分类成员没有声明业务排序，不能按其内部编码隐式排名',suggestion:'若封闭枚举能证明结果符合展示上界，可省略 take 并展示完整分组。若需排名，按业务指标排序，并为并列追加已发布的稳定排序键。若只需显示中文标签，使用 spec.value_labels。若需按枚举业务顺序排序，使用模型发布的有序整数标签'});
   }
+  if(/graph raw (?:projection|joins)/.test(message))return new Fault('关联会展开明细行',query.at,{
+   stage:'model',code:'relation-detail-grain',
+   reason:'同一根节点身份可能对应多条关联记录，投影结果的每行粒度会变化。',
+   suggestion:'只按对端条件筛选时用 exists(Relation, from_node, to_node, peer_predicate)。若每行应代表一对关联身份，可尝试分别按两侧身份分组，并通过模型检查确认投影有效。'
+  });
   if(/correlated EXISTS/.test(message))return new Fault(message,query.at,{stage:'model',code:'relation-grain',reason:'关联可能使聚合来源的同一行被重复计入',suggestion:'如果关联只用于筛选根节点，使用 exists(Relation, from_node, to_node, peer_predicate)，再投影根节点的度量'});
   if(/direct member reference/.test(message))for(const step of intent.steps)if(step.kind==='project'&&step.value.kind==='record')for(const expr of Object.values(step.value.fields))if(expr.kind!=='member')return new Fault(message,modelLocations.get(expr)?.at??query.at,{stage:'model',code:'model-projection',reason:'模型仅证明已发布成员及明确支持的时间转换、not_none 投影',suggestion:'query_remote! 投影需要的成员，后续 query! 处理派生表达式；保持聚合前后筛选口径不变'});
   return new Fault(message,query.at,{stage:'model',code:'model-capability',reason:'模型未能证明该查询满足已发布的领域能力',suggestion:'根据模型拒绝原因及 模型集成发布的符号与类型契约 契约修正；不要删除筛选、关系或业务类型以绕过校验'});
@@ -630,7 +679,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     const external=new Set(groupKeys);for(const [name,b]of p.bindings)if(!Object.hasOwn(input.scope,name)&&b.type.kind!=='table')external.add(name);
     if(grouped)for(const f of fields)checkGrouped(f.value,false,external);
     for(const [name,t]of Object.entries(schema.fields!))if(!['scalar','nominal'].includes(present(t).kind)||present(t).name==='None')err(step,'Table field '+name+' needs a known logical scalar type');
-    if(grouped)warnRemoteSample(input,step);
+    if(grouped)warnRemoteSample(input,step,fields);
     if(grouped&&!group&&fields.length===1)requireRemoteSum(input,fields[0],schema.fields![fields[0].name]);
     return node('project',input,{element:schema,container:'table',maxRows:grouped&&!group?1:input.result.maxRows,ordering:grouped?[]:input.result.ordering},{fields,aggregate:grouped,scope:{out:schema},refs:Object.fromEntries(Object.keys(schema.fields!).map(k=>['out.'+k,k]))});
    },
@@ -748,6 +797,20 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     if(inner.kind!=='member'||inner.member.type.kind!=='option'&&!(inner.member.kind==='dimension'&&presence.get(inner.node)))err(value,'not_none requires an optional direct model member',{code:'not-none-member',reason:'字段必须自身可空，或因可选 Relation 成为可空字段',suggestion:'非空字段直接投影；可选关联字段可在 project 最外层使用 not_none 排除缺失行'});
     return {kind:'call',name:'not_none',args:[inner]};
    }
+   if(value.k==='binary'&&value.op==='in'){
+    if(value.right.k!=='array'||!value.right.items.length)err(value.right,'in requires a nonempty list of values');
+    const left=expression(value.left);
+    if(left.kind!=='member'||left.member.kind!=='dimension')return err(value.left,'in requires a model dimension');
+    if(left.member.capabilities&&!left.member.capabilities.filters.includes('Eq'))err(value.left,'in requires a dimension supporting Eq');
+    const items:Node[]=value.right.items;
+    const terms=items.map(item=>{
+     if(usesNode(item))err(item,'in list entries must be independent of model rows');
+     const actual=infer(item);
+     if(actual.kind==='option'||!same(present(left.member.type),actual))err(item,'in expects '+show(present(left.member.type))+' values; got '+show(actual));
+     return expression({...value,op:'==',right:item});
+    });
+    return terms.slice(1).reduce<QueryExprType>((left,right)=>({kind:'binary',op:'||',left,right}),terms[0]);
+   }
    if(value.k==='binary'){
     if(['==','!='].includes(value.op)){
      const right=variant(value.right),left=variant(value.left),tag=right??left;
@@ -854,11 +917,21 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     steps.push({kind:'take_opt'});
    }else if(step.name==='count_distinct'){
     const [value]=step.args;
-    if(step.args.length!==1||value.k!=='ref'||value.path.length!==2||value.path[0]!=='out'||steps.at(-1)?.kind!=='project'||pair||branches||step!==n.steps.at(-1))err(step,'Remote count_distinct requires a projected column and must end the query');
+    if(pair)err(step,'Remote count_distinct does not support pair results',{
+     code:'remote-count-distinct-composition',end:step.end,
+     suggestion:'若要对合并结果计数，先确认合并后的输入完整，再按业务身份去重并计数。'
+    });
+    if(step.args.length!==1||value.k!=='ref'||value.path.length!==2||value.path[0]!=='out'||!(steps.at(-1)?.kind==='project'||branches&&steps.length===0)||step!==n.steps.at(-1))err(step,'Remote count_distinct requires a projected column and must end the query');
     steps.push({kind:'count_distinct',column:value.path[1]});
    }else if(step.name==='take'||step.name==='top'){
     if(step.args.length!==1||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_RESULT_ROWS)err(step,step.name+' requires a static integer 1..500');
     steps.push({kind:'take',count:step.args[0].value});
+   }else if(step.name==='group_by'){
+    err(step,'Remote group_by is supported after union_all',{
+     code:'remote-group-by-composition',end:step.end,
+     reason:'单个模型查询通过同时投影可分组维度和模型度量来分组。',
+     suggestion:'直接 project({键: 节点.可分组维度, 值: 节点.度量})。若要按实体身份分组，在投影前用 group_by_identity(节点)。所需聚合须由模型发布为度量。'
+    });
    }else err(step,'Unsupported model query operation '+step.name);
    for(const added of steps.slice(before))modelLocations.set(added,step);
   }
@@ -1243,8 +1316,20 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    if(shape.maxRows===undefined||shape.maxRows>MAX_RESULT_ROWS){
     const split:Node|undefined=d.remoteSplit;
     const status=shape.maxRows===undefined?'尚未证明行数上界':'已证明至多 '+shape.maxRows+' 行，超出远端上限';
-    const suggestion=split?.name==='filter'
-     ?'若筛选针对聚合前的记录，将它移到远端 project 前。若筛选依赖聚合结果，请保留筛选与排名顺序，并为远端结果建立符合业务口径的上界。'
+    const measureAliases=new Set(expectedFields.flatMap(([name,value])=>
+     value.kind==='member'&&value.member.kind==='measure'?[name]:[]));
+    function referencesProjectedMeasure(value:Node):boolean {
+     if(value.k==='ref')return value.path.length===2&&measureAliases.has(value.path[1]);
+     if(value.k==='call')return value.args.some(referencesProjectedMeasure);
+     if(value.k==='binary')return referencesProjectedMeasure(value.left)||referencesProjectedMeasure(value.right);
+     if(value.k==='unary')return referencesProjectedMeasure(value.value);
+     return false;
+    }
+    const measureFilter=split?.name==='filter'&&!take&&split.args.some(referencesProjectedMeasure);
+    const suggestion=measureFilter
+     ?'把度量阈值移到远端 project 前，用原始度量成员单独写 filter(节点.度量 > 阈值)。度量阈值直接比较，行级条件另写 filter。最后排序并限制返回行数。'
+     :split?.name==='filter'
+     ?'若筛选针对聚合前的记录，将它移到远端 project 前。若筛选依赖投影后的表达式，请保留筛选与排名顺序，并为远端结果建立符合业务口径的上界。'
      :split?'为远端阶段建立符合业务口径的上界，再执行本地处理。只有符合查询口径时才在远端提前截取。'
      :'在远端阶段结束前 order_by(...) |> top(n)，n <= '+MAX_RESULT_ROWS+'，再进行本地后处理';
     err(split??d,'Remote execution requires a proven result bound <= '+MAX_RESULT_ROWS,{
