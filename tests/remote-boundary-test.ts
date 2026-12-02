@@ -59,7 +59,7 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
   assert.throws(()=>check(split,f.model),(error:Error)=>{
    assert.match(error.message,/Remote execution requires a proven result bound/);
    assert.match(error.message,/此 filter 开始本地处理/);
-   assert.match(error.message,/此处之后的 take 无法限制远端取数/);
+   assert.match(error.message,/此处之后的行数限制无法约束远端取数/);
    assert.match(error.message,/filter\(\(?r\.id/);
    assert.match(error.message,new RegExp('L1:'+ (split.indexOf('filter(')+1) + ' '));
    assert.doesNotMatch(error.message,/@block\//);
@@ -88,7 +88,7 @@ console.log('Remote boundary: opaque non-SQL execution, lazy imports, shared cac
   };
   const localSum='data summed=query! {from(raw).as!(r) |> project({total:sum(r.n)})};'+answer('Table(data=summed)');
   const top=remote(3,'n:a.n').replace('asc(r.id)','asc(r.n)');
-  const take=top.replace('top(3)','take(3)');
+  const take=top.replace('top(3)','truncate(3)');
   const full=top.replace(' |> top(3)','');
   const warning=(source:string)=>check(source,model).warnings.some(item=>item.code==='remote-take-incomplete');
   assert.equal(warning(take+localSum),true);

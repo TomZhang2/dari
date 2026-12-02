@@ -12,9 +12,9 @@ const root=mkdtempSync(join(tmpdir(),'remote-boundary-'));
 const source=`data remote=query_remote! {
  from(ic::device_kpi).as!(a)
  |> project({day:calendar_bucket(a.device_kpi_ts_raw,CalendarUnit::Day,TimeZone("America/New_York")),cpu:a.cpu_usage}).as!(r)
- |> order_by(desc(r.day)) |> take(2)
+ |> order_by(desc(r.day)) |> truncate(2)
 };
-data local=query! {from(remote).as!(a) |> project({day:a.day,cpu:a.cpu}).as!(r) |> take(2)};
+data local=query! {from(remote).as!(a) |> project({day:a.day,cpu:a.cpu}).as!(r) |> truncate(2)};
 answer tree! {Answer [Table(data=remote),Table(data=local)]};`;
 function call(method:string,path:string){
  const now=Date.now();

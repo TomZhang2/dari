@@ -7,7 +7,7 @@ data readings = query_remote! {
     let selected = a |> group_by_identity(a)
       |> filter(a.cpu_usage > request.floor);
     let output = project({device:selected.device_kpi_res_id,cpu:selected.cpu_usage});
-    output |> order_by(desc(output.cpu)) |> take(5)
+    output |> order_by(desc(output.cpu)) |> truncate(5)
 };
 
 data highest = query! {

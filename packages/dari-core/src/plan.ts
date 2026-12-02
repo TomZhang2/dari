@@ -25,3 +25,8 @@ export type Plan={
  count?:number;
  withTotal?:boolean;
 };
+
+export type QueryOrder={kind:'unordered'}|{kind:'ordered';terms:Extract<import('./model.ts').QueryOperation,{kind:'order_by'}>['terms']};
+export type RemoteResultProof=
+ | {kind:'deferred';order:QueryOrder;maxRows?:number}
+ | {kind:'materializable';order:QueryOrder;maxRows:number};

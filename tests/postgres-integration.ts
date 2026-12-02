@@ -32,7 +32,7 @@ INSERT INTO "NetworkDeviceKPI" VALUES
     (1, 1, '2026-02-02T01:00:00Z', 40),
     (2, 1, '2026-02-02T01:00:00Z', 60);`;
 
-function source(filter = '', terminal = 'take(4)') {
+function source(filter = '', terminal = 'truncate(4)') {
     return `data rows = query_remote! {
         let a = from(ic::device);
         let b = from(ic::device);
@@ -51,7 +51,7 @@ function source(filter = '', terminal = 'take(4)') {
 const grouped = `data rows = query_remote! {
     let a = from(ic::device_kpi);
     let grouped = a |> project({day: utc_bucket(a.device_kpi_ts_raw, CalendarUnit::Day), cpu: a.cpu_usage});
-    grouped |> order_by(asc(grouped.day)) |> take(5)
+    grouped |> order_by(asc(grouped.day)) |> truncate(5)
 }; answer tree! {Answer [Table(data=rows)]};`;
 
 const paired = `data rows = query_remote! {
@@ -59,7 +59,7 @@ const paired = `data rows = query_remote! {
     let b = from(ic::device_kpi);
     let combined = a |> pair(b) |> group_by_identity(a) |> group_by_identity(b);
     let results = combined |> project({before: a.cpu_usage, after: b.cpu_usage});
-    results |> order_by(desc(difference(results.after, results.before))) |> take(1)
+    results |> order_by(desc(difference(results.after, results.before))) |> truncate(1)
 }; answer tree! {Answer [Table(data=rows)]};`;
 
 const integrations: Awaited<ReturnType<typeof createIntegration>>[] = [];

@@ -50,7 +50,7 @@ data topname = query_remote! {
 
 ## 计算与展现
 
-同一模型的多个远端分支可以各自筛选、投影，再在一个 `query_remote!` 中用 `a |> union_all(b)` 合并。分支使用同名、同序、业务类型一致的列，可以用固定标量区分来源。合并保留重复行，任一分支可空的列在结果中也可空。合并后按结果列统一排序，再用 `top(N)` 或 `take(N)` 限制返回行数。`take(N)` 的总数覆盖所有分支的完整结果。 如需按同一业务身份统计，可直接用 `merged |> count_distinct(merged.device_id)` 结束远端查询。它跨所有分支去重，忽略空值，并返回一行 `{count: Int}`。
+同一模型的多个远端分支可以各自筛选、投影，再在一个 `query_remote!` 中用 `a |> union_all(b)` 合并。分支使用同名、同序、业务类型一致的列，可以用固定标量区分来源。合并保留重复行，任一分支可空的列在结果中也可空。合并后按结果列统一排序，再用 `top(N)` 或 `truncate(N)` 限制返回行数。`truncate(N)` 的总数覆盖所有分支的完整结果。 如需按同一业务身份统计，可直接用 `merged |> count_distinct(merged.device_id)` 结束远端查询。它跨所有分支去重，忽略空值，并返回一行 `{count: Int}`。
 
 远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `unwrap_or!(row.status in [...], False)` 表达空值不匹配。
 
@@ -110,7 +110,7 @@ UseValue 的 ref 只接受直接引用，不接受字面量、调用或算术；
 
 ## 行与空值
 
-query_remote! 与 query! 的 take(n) 产生 Table(S)，take_opt() 产生 Option(S)。query_remote! 的 take_opt 通过模型证明 take(1) 计划，再在执行边界封装可选行。必须沿用模型对排序与粒度的校验。
+query_remote! 与 query! 的 truncate(n) 产生 Table(S)，take_opt() 产生 Option(S)。query_remote! 的 take_opt 通过模型证明单行计划 计划，再在执行边界封装可选行。必须沿用模型对排序与粒度的校验。
 
 query! 可连续 filter、project，也可在 take 后继续处理有界表。投影结果通过 let 绑定名称引用，例如 let output = project({...}); output |> order_by(desc(output.count))。新投影通过新的 let 名称显式绑定；局部名称不泄漏到节点外，不改变其他分支的计划。紧随投影的排序仍可引用该阶段的源字段，无需将排序字段加入输出；聚合后的源字段排序须满足分组约束。每次投影或筛选建立有类型的 SQL 阶段，不把行拉回 JS 手工计算。
 
@@ -240,7 +240,7 @@ LineChart / AreaChart 从字段类型推导横轴：三种时刻类型为连续�
 | left_join | 两张表，连接谓词为 Bool | 右侧字段为 Option(T)，须显式 project 命名输出 |
 | group_by | Table(S)，分组键有效 | 分组计划，由 project 定义聚合结果 |
 | order_by | 字段具有比较能力 | 保留 Schema 和上界，建立排序契约 |
-| take(n) | 已有排序或至多一行，n 为 1..500 | Table(S)，上界为原上界与 n 的较小值 |
+| truncate(n) | 已有排序或至多一行，n 为 1..500 | Table(S)，上界为原上界与 n 的较小值 |
 | take_opt() | 已有排序或至多一行 | Option(S)，至多一行 |
 | map_opt | Option(S)，有效的 $.field | Option(T)，嵌套可空性归一化 |
 
@@ -265,7 +265,7 @@ query_remote! { ... } 与 context! { ... } 是具有专门语义的宏入口。c
 query! { ... } 使用关系计划专用语法。query_remote!、query!、tree!、context! 的 ! 均标记专门的语法或语义边界，不等同于副作用或立即执行；具体求值阶段由各自契约确定。filter、project、order_by、take 等普通管道算子保持函数调用形式。
 
 
-有序结果用 `top(N)` 回答排名问题，返回完整的入榜结果。清单需要同时说明完整规模时，使用末尾的 `take(N)`，总数按同一口径在截取前计算。远端模型须证明能提供精确总数。表格自动显示总数和实际展示条数。正文需要引用计数时可用 `page.total_count` 或 `page.fetched_count`，两者均为 `Int`。空结果的两个计数均为 0。逐行投影和重排保留清单总数。
+有序结果用 `top(N)` 回答排名问题，返回完整的入榜结果。清单需要同时说明完整规模时，使用末尾的 `truncate(N)`，总数按同一口径在截取前计算。远端模型须证明能提供精确总数。表格自动显示总数和实际展示条数。正文需要引用计数时可用 `page.total_count` 或 `page.fetched_count`，两者均为 `Int`。空结果的两个计数均为 0。逐行投影和重排保留清单总数。
 
 ## 诊断反馈契约
 

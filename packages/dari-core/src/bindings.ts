@@ -149,7 +149,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    inputs.forEach(r=>{for(const [key,value]of r.scope)scope.set(key,value);});
    return {kind:'relation',language:'query',bindings,start:call('pair',inputs.map(r=>r.row),n.at),steps:[],scope,row:inputs[0].row,projected:false,key:{}};
   }
-  if(n.name==='union_all'&&inputs.every(r=>r.language==='query'&&r.projected&&!r.steps.some(step=>['take','top','take_opt','pivot'].includes(step.name)))){
+  if(n.name==='union_all'&&inputs.every(r=>r.language==='query'&&r.projected&&!r.steps.some(step=>['truncate','top','take_opt','pivot'].includes(step.name)))){
    const branches=inputs.flatMap(r=>r.branches&&r.steps.length===0?r.branches:[{...ast(r),at:r.steps.at(-1)!.at,end:r.steps.at(-1)!.end}]);
    return {kind:'relation',language:'query',bindings:[],start:n,branches,steps:[],
     scope:new Map(),row:ref('out',n.at),projected:true,key:{}};
@@ -186,8 +186,8 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   // Preserve model ownership of ordering/selection whenever it can consume the
   // complete query; post-projection transforms become ordinary SQL plan nodes.
-  if(r.language==='query'&&r.projected&&(!['order_by','take','top','take_opt','pivot','count_distinct'].includes(operation.name)&&!(r.branches&&['group_by','project'].includes(operation.name))||r.steps.some((s:Node)=>['take','top','take_opt'].includes(s.name)))){
-   // Keep remote ordering/take inside its acquisition boundary. A local
+  if(r.language==='query'&&r.projected&&(!['order_by','truncate','top','take_opt','pivot','count_distinct'].includes(operation.name)&&!(r.branches&&['group_by','project'].includes(operation.name))||r.steps.some((s:Node)=>['truncate','top','take_opt'].includes(s.name)))){
+   // Keep remote ordering and limits inside its acquisition boundary. A local
    // successor consumes bounded rows, never a fragment of remote SQL.
    const scope=r.scope,name=materialize(r,'query projection');
    const definition=definitions.find(d=>d.name===name);
