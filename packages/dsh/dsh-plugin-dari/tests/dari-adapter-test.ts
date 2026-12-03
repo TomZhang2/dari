@@ -34,6 +34,14 @@ try{
  assert.equal(messages[0].source.kind,'push-to-user');assert(messages[0].source.href.startsWith('file:///'));assert.match(messages[0].source.href,/-answer.md$/);assert(!messages[0].content[0].text.includes('Asia/Shanghai'));assert.match(receipt.text,/reports\/report\/figures\/1/);const answer=saved.get(messages[0].source.href.split('/').at(-1))!;assert.match(answer,/Asia\/Shanghai/);assert.match(answer,/\| device \| cpu \|/);assert.match(answer,/\/attachments\/chart_1.svg/);assert.match(answer,/\/attachments\/report.html/);
  assert(saved.get('report.html')!.includes('<svg'));
  assert(saved.get('chart_1.svg')!.includes('dari-data'));
+ options.timeContext.zones.delete(session);
+ await assert.rejects(()=>call('dari_check',{src_path:'test.dari'}),/CheckFailed[\s\S]*L1:.*Missing client time zone for Context::ClientTz/);
+ options.timeContext.zones.set(session,{kind:'mixed',timeZones:['UTC','Asia/Shanghai']});
+ await assert.rejects(()=>call('dari_submit',{src_path:'test.dari'}),/SubmitFailed[\s\S]*L1:.*Conflicting client time zones for Context::ClientTz/);
+ assert.equal(messages.length,1);
+ options.timeContext.zones.set(session,{kind:'resolved',timeZone:'Asia/Shanghai'});
+ assert.match((await call('dari_check',{src_path:'test.dari'}) as any).text,/Succeed/);
+ assert.match((await call('dari_submit',{src_path:'test.dari'}) as any).text,/answer message/);
  writeFileSync(join(root,'invalid.dari'),'answer tree! { Answer [UseValue(data: nope)] };');
  await assert.rejects(()=>call('dari_check',{src_path:'invalid.dari'}),/L1:.*Node attributes use/);
  writeFileSync(join(root,'invalid.dari'),'data bad = missing;\ndata dependent = bad;\nanswer tree! {Answer [UseValue(ref = absent),UseValue(data: nope)]};');

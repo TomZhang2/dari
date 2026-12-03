@@ -2,7 +2,7 @@ import {createInterface} from 'node:readline';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {check,show,type Program} from '@local/dari-core';
-import {resolve} from '@local/dari-core';
+import {resolve,validateClientTimeZone} from '@local/dari-core';
 import {sqlite} from './adapters/sqlite.ts';
 import {renderDiagnostics} from '@local/dari-core';
 import {loadIntegration,argumentsOf} from './load-integration.ts';
@@ -36,10 +36,11 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
     const key=createHash('sha256').update(JSON.stringify([request.source,integration.checker?.contractId,integration.checker?.implementationId,integration.options?.host?.contractId,integration.options?.contextContractId])).digest('hex');
     let p=programs.get(key);
     if(!p){p=check(request.source,integration.checker,integration.options);if(programs.size>=8)programs.delete(programs.keys().next().value!);programs.set(key,p);}
+    if(request.method==='check' && Object.hasOwn(request,'context'))validateClientTimeZone(p,request.context,request.clientTimeZoneStatus,request.contextPhase==='submit'?'submit':'check');
     if(request.method==='check')result={types:[...p.bindings].filter(([,b])=>!b.internal).map(([name,b])=>({name,type:show(b.type)})),warnings:p.warnings.length?renderDiagnostics(p.source,p.warnings,'Warnings'):undefined};
     else{
      const db=new DatabaseSync(':memory:');
-     try{const run=resolve(p,sqlite(db),request.inputs??{},{model:integration.executor,context:request.context,contextContractId:request.contextContractId});result={answer:run.answer,artifacts:run.artifacts,queries:run.queries,dataDocument:run.dataDocument,deliveryId:run.deliveryId};}finally{db.close();}
+     try{const run=resolve(p,sqlite(db),request.inputs??{},{model:integration.executor,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId});result={answer:run.answer,artifacts:run.artifacts,queries:run.queries,dataDocument:run.dataDocument,deliveryId:run.deliveryId};}finally{db.close();}
     }
    }else throw Error('Unknown DARI service method');
    return result;

@@ -15,7 +15,7 @@ import {resolveDialect} from './dialect.ts';
 
 export function createDariTools(options:{config:PluginConfig['dari'];knowledge:Knowledge;timeContext:TimeContext;attachments?:()=>AttachmentsService|undefined}){
  const workers=new Map<string,{child:ChildProcessWithoutNullStreams;request:(value:unknown)=>Promise<any>}>();
- const contexts=new Map<string,{now:string;epochMillis:number;timeZone:string|null}>();
+ const contexts=new Map<string,{now:string;epochMillis:number}>();
  let closed=false;
  const c=options.config??{};
  const postgresEnv=c.postgresEnv;
@@ -81,7 +81,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   onClose=>new PluginWorker('',remote,onClose,true));
  const submitQueues=new Map<string,Promise<unknown>>();
  let pendingSubmits=0;
- function submit(env:ReturnType<typeof environment>,request:{source:string;method:string},signal?:AbortSignal){
+ function submit(env:ReturnType<typeof environment>,request:{source:string;method:string;context:unknown;clientTimeZoneStatus:unknown},signal?:AbortSignal){
   if(options.config?.service)return worker(env.entry.settings.dataFile??'',env.entry.settings.model).request(request);
   signal?.throwIfAborted();
   if(closed||pendingSubmits>=maxConcurrentExecutions+32)throw Error('DARI submit queue is unavailable');
@@ -89,7 +89,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   const previous=submitQueues.get(env.key);
   const task=(previous?.catch(()=>{})??Promise.resolve()).then(async()=>{
    signal?.throwIfAborted();
-   const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source},signal);
+   const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextPhase:'submit'},signal);
    signal?.throwIfAborted();
    if(closed)throw Error('DARI tools disposed');
    return execution.request({...request,proofs,model:env.entry.settings.model,database:needsDataFile?env.entry.settings.dataFile:undefined},signal);
@@ -102,13 +102,14 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
  }
  const output={schema:{type:'object',additionalProperties:true},render:(_args:unknown,value:any)=>[{type:'text',text:value.text}]};
  const source=(root:string,raw:unknown)=>readDariSource(root,raw,'DARI').text;
- function environment(exec:ToolExec){
+ function environment(exec:ToolExec, cacheSnapshot=true){
   exec.signal?.throwIfAborted();const entry=options.knowledge.ensureWorkspace(exec);
   const session=exec.agent?.session;if(!session?.id)throw Error('DARI requires a session');
   const key=JSON.stringify([entry.root,session.id]);
   let context=contexts.get(key);
-  if(!context){const epochMillis=Date.now(),zone=options.timeContext.zones.get(session);context={epochMillis,now:new Date(epochMillis).toISOString(),timeZone:zone?.kind==='resolved'?zone.timeZone:null};if(contexts.size>=128)contexts.delete(contexts.keys().next().value!);contexts.set(key,context);}
-  return {entry,key,context};
+  if(!context){const epochMillis=Date.now();context={epochMillis,now:new Date(epochMillis).toISOString()};if(cacheSnapshot){if(contexts.size>=128)contexts.delete(contexts.keys().next().value!);contexts.set(key,context);}}
+  const zone=options.timeContext.zones.get(session);
+  return {entry,key,context:{...context,timeZone:zone?.kind==='resolved'?zone.timeZone:null},clientTimeZoneStatus:zone?.kind??'missing'};
  }
  const pathUsage='Pass the path of an existing .dari file inside the workspace in src_path. Relative and absolute paths are accepted. Example: { "src_path": "/path/of/source.dari" }.';
  const pathParameters={type:'object' as const,properties:{src_path:{type:'string' as const,description:pathUsage}},required:['src_path'],additionalProperties:false};
@@ -119,15 +120,15 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    if(Object.keys(args).some(k=>k!=='src_path'))throw Error('Only src_path is accepted');
    exec.signal?.throwIfAborted();
    if(method==='check'){
-    const entry=options.knowledge.ensureWorkspace(exec);
-    const result=await modelRequest(entry,{method,source:source(entry.root,args.src_path)},exec.signal);
+    const env=environment(exec,false);
+    const result=await modelRequest(env.entry,{method,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus},exec.signal);
     exec.signal?.throwIfAborted();
     return {text:'Succeed\n-------\n'+result.types.map((t:any)=>'- '+t.name+': '+t.type).join('\n')+(result.warnings?'\n\n'+result.warnings:'')};
    }
    const env=environment(exec);
    if(!env.entry.settings.dataFile&&needsDataFile)throw Error('DARI requires the workspace dataFile');
    if(env.entry.settings.requireRunApproval)throw Error('DARI execution is unavailable when requireRunApproval is enabled');
-   const request={method,source:source(env.entry.root,args.src_path),context:env.context,contextContractId:'dari-context/v2'};
+   const request={method,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2'};
    const result=await submit(env,request,exec.signal);
    exec.signal?.throwIfAborted();
    if(typeof result.dataDocument!=='string'||typeof result.deliveryId!=='string')throw Error('DARI service must provide deliveryId and dataDocument');

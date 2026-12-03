@@ -13,7 +13,7 @@ import {timeType,sharedTypes} from './shared-types.ts';
 import {inSubnet} from './ipv4.ts';
 import {same,projectionType,type Program,type Type,type Plan} from './compiler.ts';
 import type {Node} from './syntax.ts';
-import {renderDiagnostics} from './diagnostics.ts';
+import {renderDiagnostics,type Diagnostic} from './diagnostics.ts';
 import type {DatabasePort,SqlRow,LocalColumn} from './database.ts';
 import type {ModelExecutionPort} from './model.ts';
 import {storage} from './model.ts';
@@ -31,11 +31,35 @@ const reportHtml=(text:string)=>text.split('\n\n').map(block=>{
  if(image)return '<img alt="'+image[1]+'" src="'+image[2]+'">';
  return '<pre style="white-space:pre-wrap">'+html(block)+'</pre>';
 }).join('\n');
-export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>={},execution:{context?:unknown;contextContractId?:string;model?:ModelExecutionPort}={}){
+export function validateClientTimeZone(p:Program, context:unknown, status:unknown, phase:'check'|'submit'){
+ const diagnostics:Diagnostic[]=[];
+ for(const [asset,binding] of p.bindings){
+  if(binding.ast.k!=='context')continue;
+  for(const field of binding.ast.fields){
+   if(field.contextKey!=='timeZone')continue;
+   const zone=(context as {timeZone?:unknown}|null)?.timeZone;
+   let message:string;
+   if(status==='mixed')message='Conflicting client time zones for Context::ClientTz';
+   else if(status==='invalid')message='Invalid client time zone for Context::ClientTz';
+   else if(zone==null)message='Missing client time zone for Context::ClientTz';
+   else {
+    try{sharedTypes.TimeZone.codec!.parse(zone);continue;}
+    catch{message='Invalid client time zone for Context::ClientTz';}
+   }
+   diagnostics.push({at:field.value.at,asset,message,stage:phase==='check'?'type':'runtime',
+    suggestion:'确认用户时区后重试，或使用已确认的 TimeZone 值，例如 TimeZone("Asia/Shanghai")'});
+  }
+ }
+ if(diagnostics.length)throw Error(renderDiagnostics(p.source,diagnostics,phase==='check'?'CheckFailed':'SubmitFailed'));
+}
+
+export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>={},execution:{context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort}={}){
  if(db.dialect!=='sqlite')throw Error('Local SQL runtime requires the sqlite dialect');
  const model=execution.model;
  if(p.model&&(!model||model.contractId!==p.modelContractId||model.implementationId!==p.modelImplementationId||p.model.contractId!==p.modelContractId||p.model.implementationId!==p.modelImplementationId))throw Error(renderDiagnostics(p.source,[{at:0,message:'Model contract changed; check the plan again',stage:'runtime',code:'stale-model-proof',reason:'当前模型身份或实现与检查时不同，已有查询证明不能复用',suggestion:'对同一稿件重新执行检查，再提交；不要修改业务口径或放宽类型'}],'SubmitFailed'));
  if(p.contextContractId!==execution.contextContractId)throw Error(renderDiagnostics(p.source,[{at:0,message:'Context contract changed; check the plan again',stage:'runtime',code:'stale-context-proof',reason:'当前 context 的类型契约与检查时不同',suggestion:'确认上下文契约后重新检查同一稿件，再提交'}],'SubmitFailed'));
+ const context=execution.context;
+ validateClientTimeZone(p,context,execution.clientTimeZoneStatus,'submit');
  registerCalendarFunctions(db);
  db.registerFunction('dari_utc_bucket',{deterministic:true},(value:any,unit:any)=>utcBucket(value,unit));
  registerSqliteRegexp(db);
@@ -178,7 +202,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   if(n.k==='call'&&n.name==='round'){const v=value(n.args[0]);return v===null?null:Number(v.toFixed(n.args[1]?.value??0));}
   if(n.k==='call'&&n.name==='concat'){const args=n.args.map(value);return args.includes(null)?null:args.join('');}
   if(n.k==='context'){
-   if(!contextLoaded){contextSnapshot=structuredClone(execution.context);contextLoaded=true;}
+   if(!contextLoaded){contextSnapshot=structuredClone(context);contextLoaded=true;}
    return Object.fromEntries(n.fields.map((field:Node)=>[field.name,convert(field.resolvedType,contextSnapshot?.[field.contextKey],'parse')]));
   }
   if(n.k==='do'){const local:Record<string,any>={};scopes.push(local);try{for(const binding of n.bindings)local[binding.name]=value(binding.value);return value(n.result);}finally{scopes.pop();}}
@@ -548,7 +572,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   if(n.name==='UseReport'){
    const name=ref('ref'),report=binding(name),json=(v:unknown)=>JSON.stringify(v).replaceAll('<','\\u003c');
    includedReports.add('reports/'+name);
-   const captured=contextLoaded?contextSnapshot:execution.context??null;
+   const captured=contextLoaded?contextSnapshot:context??null;
    const archive={version:1,context:{run:runId,batch:runId,sourceHash:createHash('sha256').update(p.source).digest('hex'),startedAt,model:p.model?{hash:p.modelImplementationId,domain:p.modelContractId}:null,captures:[{binding:'context',at:{line:1,column:1},value:captured},{binding:'input',at:{line:1,column:1},value:inputs}],acquisitions}};
    const source=p.source.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
    artifacts[name+'.html']='<!doctype html><meta charset="utf-8"><title>'+html(report.title??name)+'</title><style>'+(p.host?.reportStyle??'')+'</style>'+report.html+'\n<script type="text/plain" id="dari-source">'+source+'</script>\n<script type="application/json" id="dari-context">'+json(archive)+'</script>';

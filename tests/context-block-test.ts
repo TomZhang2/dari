@@ -25,8 +25,8 @@ assert.deepEqual(resolve(program,sqlite(db),{},execution).values.result,{first:2
 assert.equal(captures,2);
 const onlyNow=check('data c=context! { t: Context::Now }; answer tree! {Answer [UseValue(ref =c.t)]};',undefined,{contextType});
 assert.equal(resolve(onlyNow,sqlite(db),{}, {context:{epochMillis:1,timeZone:null}}).values.c.t,1);
-assert.throws(()=>resolve(program,sqlite(db),{}, {context:{epochMillis:1,timeZone:null}}),/invalid model scalar/);
-assert.throws(()=>resolve(program,sqlite(db),{}, {context:{epochMillis:1,timeZone:'Mars/Olympus'}}),/invalid model scalar/);
+assert.throws(()=>resolve(program,sqlite(db),{}, {context:{epochMillis:1,timeZone:null}}),/L1:.*Missing client time zone for Context::ClientTz/);
+assert.throws(()=>resolve(program,sqlite(db),{}, {context:{epochMillis:1,timeZone:'Mars/Olympus'}}),/L1:.*Invalid client time zone for Context::ClientTz/);
 for(const [expression,expected] of [
  ['do { let c=context! { t:Context::Now }; c }',/pure calculations/],
  ['do { let q=query_remote! {let a=from(demo::x);a}; q }',/pure calculations/],
