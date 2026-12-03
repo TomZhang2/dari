@@ -55,7 +55,7 @@ export function tableMarkdown(
   rows: readonly Record<string, unknown>[],
   spec: TableSpec,
 ): { embedded: string; columns: string[] } | { error: string } {
-  if (rows.length === 0 && spec.allowNoData === false) return { error: '表格没有数据；允许无数据时设置 spec.allowNoData: True' };
+  if (rows.length === 0 && spec.allowNoData === false) return { error: '表格没有数据。当前 spec.allow_no_data 为 False' };
   if (rows.length > TABLE_MAX_ROWS) {
     return { error: `表最多 ${TABLE_MAX_ROWS} 行（收到 ${rows.length} 行）：先聚合或投影，再出表；`
       + '要展示完整明细，用图或报表里的其他表达。' };
