@@ -11,7 +11,7 @@ import type {TimeFormat} from './time-display.ts';
 import {timeFunctions,epochMillis} from './time-values.ts';
 import {timeType,sharedTypes} from './shared-types.ts';
 import {inSubnet} from './ipv4.ts';
-import {same,projectionType,type Program,type Type,type Plan} from './compiler.ts';
+import {same,show,projectionType,type Program,type Type,type Plan} from './compiler.ts';
 import type {Node} from './syntax.ts';
 import {renderDiagnostics,type Diagnostic} from './diagnostics.ts';
 import type {DatabasePort,SqlRow,LocalColumn} from './database.ts';
@@ -109,7 +109,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
      if(!Array.isArray(cell)||cell.length!==2||cell[0]==null||seen.has(cell[0]))throw Error('Invalid or duplicate pivot column: '+name);
      seen.add(cell[0]);keys.add(cell[0]);
      if(keys.size>max_columns)throw Error('Pivot columns exceed max_columns ('+max_columns+')');
-     rows.push(convert(b.result!.element,{[index]:row.index,[columns]:cell[0],[values]:cell[1]},'decode'));
+     rows.push(decodeRemoteRow(name,b.result!.element,{[index]:row.index,[columns]:cell[0],[values]:cell[1]},rows.length+1));
     }
    }
    acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:packed.length});
@@ -123,9 +123,28 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   }
   const fields=b.result!.element.fields!;
   for(const row of result.rows)if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==expected.length||Object.keys(row).some(key=>!Object.hasOwn(fields,key)))throw Error('Model result Schema does not match the published fields: '+name);
-  const rows=result.rows.map(row=>convert(b.result!.element,row,'decode'));
+  const rows=result.rows.map((row,index)=>decodeRemoteRow(name,b.result!.element,row,index+1));
   acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:rows.length});
   remoteRows.set(name,rows);return rows;
+ }
+ function decodeRemoteRow(name:string,element:Type,row:SqlRow,rowNumber:number):SqlRow {
+  const binding=p.bindings.get(name)!;
+  return Object.fromEntries(Object.entries(element.fields!).map(([column,type])=>{
+   const raw=row[column];
+   try{
+    if(raw===null&&type.kind!=='option')throw new TypeError('Unexpected NULL');
+    return [column,convert(type,raw,'decode')];
+   }catch(error){
+    const actual=raw===null?'NULL':Array.isArray(raw)?'array':typeof raw;
+    const location=binding.ast.at;
+    throw new Error(renderDiagnostics(p.source,[{
+     at:location,asset:binding.ast.owner??name,stage:'runtime',code:'remote-result-type-mismatch',
+     message:`预期数据类型失配（远端结果第 ${rowNumber} 行，列 "${column}"）`,
+     reason:`模型预期 ${show(type)}，远端返回 ${actual}`,
+     suggestion:'核对模型字段的可空性和远端结果编码'
+    }],'SubmitFailed'),{cause:error});
+   }
+  }));
  }
  function materializeRemote(name:string):string{
   const previous=materialized.get(name);if(previous)return previous;

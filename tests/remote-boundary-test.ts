@@ -25,6 +25,13 @@ function fixture(rows:SqlRow[]){
 const remote=(n:number,columns='id:a.id,rate:a.rate,phase:a.phase,active:a.active,clock:a.clock,epoch:a.epoch,n:a.n')=>`data raw=query_remote! {from(demo::Device).as!(a) |> project({${columns}}).as!(r) |> order_by(asc(r.id)) |> top(${n})};`;
 const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
 {
+ const f=fixture([{...sample('A'),vendor:'A'},{...sample('B'),vendor:null}]);
+ try{
+  assert.throws(()=>f.run(remote(2,'vendor:a.id')+answer('Table(data=raw)')),
+   /L1:.*\[raw\].*预期数据类型失配.*第 2 行，列 "vendor"[\s\S]*模型预期 String，远端返回 NULL/);
+ }finally{f.db.close();}
+}
+{
  const f=fixture([sample('Z',null),sample('A'),sample('M')]);
  try {
   const direct=f.run(remote(3)+answer('Table(data=raw)'));assert.equal(f.trace.calls,1);assert.equal(f.trace.imports,0);assert.equal(f.trace.sql.length,0);assert.deepEqual(direct.values.raw[0],{id:'Z',rate:0.12,phase:'Up',active:true,clock:'2026-11-16T00:00:00.000Z',epoch:1794787200000,n:null});
