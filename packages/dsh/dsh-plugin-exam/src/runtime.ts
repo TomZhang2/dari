@@ -1,3 +1,4 @@
+import type {Profile} from './profile.ts';
 import {measureQuestions, type Dispatch, type PlannedQuestion} from './report.ts';
 import {resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -407,7 +408,7 @@ function sessionHandler(state, cwd, loadState) {
         }
         beforeSeq = oldest;
       }
-      return send(200, {rows: measureQuestions([...events.values()].sort((a, b) => a.seq - b.seq), snapshot)});
+      return send(200, {rows: measureQuestions([...events.values()].sort((a, b) => a.seq - b.seq), snapshot, payload.profile as Profile)});
     }
 
     if (method === 'GET' && path === '/state') return send(200, { sessionId: sessionId ?? null, cwd, phase, pending: pendingInputs.map(publicItem) });
@@ -423,13 +424,13 @@ function sessionHandler(state, cwd, loadState) {
     }
 
     if (method === 'POST' && path === '/new-session') {
-      return read(async ({ cwd: requestedCwd, title }) => {
+      return read(async ({ cwd: requestedCwd, title, agentPreset }) => {
         if (creating) return send(409, {error: '正在创建会话'});
         creating = true;
         try {
           const directory = requestedCwd === undefined ? cwd : resolveWorkspace(requestedCwd);
 
-          const created = await rpc(loadState(), 'session/create', { cwd: directory, agentPreset: 'dari' }, AbortSignal.timeout(5000));
+          const created = await rpc(loadState(), 'session/create', { cwd: directory, agentPreset }, AbortSignal.timeout(5000));
           cwd = directory;
           sessionId = created.sessionId;          // 放弃旧会话
           generation += 1;                        // 旧一轮的等待一并作废

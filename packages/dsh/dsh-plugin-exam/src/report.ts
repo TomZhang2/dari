@@ -1,10 +1,11 @@
-export type QuestionType = '问数' | '报表' | '渐进';
+import {defaultProfile, type Boundary, type Profile} from './profile.ts';
+
 export type PlannedQuestion = {
   task_index: number;
   task_id: string;
   question_number: number;
   question_count: number;
-  question_type?: QuestionType;
+  question_type?: string;
   text: string;
 };
 
@@ -18,7 +19,6 @@ export type Dispatch = {
 type ToolCount = {calls: number; failures: number};
 
 type Event = {seq: number; time: number; type: string; data: any};
-const stages = ['学习', '创作', '回看'] as const;
 const resultId = (event: Event) => event.data.message?.toolCallId ?? event.data.toolCallId;
 const resultText = (event: Event) =>
   (event.data.message?.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('');
@@ -33,7 +33,7 @@ function matchesAnswers(event: Event, expected: Dispatch['answers']) {
   }
 }
 
-export function measureQuestions(events: Event[], dispatches: Dispatch[]) {
+export function measureQuestions(events: Event[], dispatches: Dispatch[], profile: Profile = defaultProfile) {
   const results = new Map(events.filter(event => event.type === 'tool/result').map(event => [resultId(event), event]));
   const questions = [];
   let previousStart = -1;
@@ -70,30 +70,42 @@ export function measureQuestions(events: Event[], dispatches: Dispatch[]) {
     }
     const calls = events.filter(event => event.type === 'tool/call' &&
       event.seq >= start.seq && (includeEnd ? event.seq <= end.seq : event.seq < end.seq));
-    const draft = calls.find(event => {
-      if (!['write', 'edit'].includes(event.data.name)) return false;
+    const pathMatches = (call: Event, suffix: string) => {
       try {
-        const args = typeof event.data.arguments === 'string' ? JSON.parse(event.data.arguments) : event.data.arguments;
-        return [args?.file_path, args?.path].some(path => typeof path === 'string' && path.endsWith('.dari'));
+        const args = typeof call.data.arguments === 'string' ? JSON.parse(call.data.arguments) : call.data.arguments;
+        return [args?.file_path, args?.path].some(path => typeof path === 'string' && path.endsWith(suffix));
       } catch {
         return false;
       }
-    });
-    const submitted = calls.flatMap(event => {
-      const result = results.get(event.data.callId);
-      return event.data.name === 'dari_submit' && result && result.seq <= end.seq &&
-        !result.data.message?.isError && /^Succeed\b/.test(resultText(result)) ? [result] : [];
-    });
-    const firstSubmit = submitted.sort((a, b) => a.seq - b.seq)[0];
-    const writing = draft && (!firstSubmit || draft.seq < firstSubmit.seq) ? draft : firstSubmit ?? end;
-    const reading = firstSubmit ?? end;
+    };
+    const boundary = (rule: Boundary, after: Event) => {
+      let first = end;
+      for (const call of calls) {
+        if (!rule.tools.includes(call.data.name) || (rule.pathSuffix && !pathMatches(call, rule.pathSuffix))) continue;
+        const event = rule.resultPrefix ? results.get(call.data.callId) : call;
+        if (!event || event.seq < after.seq || event.seq >= first.seq) continue;
+        if (rule.resultPrefix && (event.data.message?.isError || !resultText(event).startsWith(rule.resultPrefix))) continue;
+        first = event;
+      }
+      return first;
+    };
+    const boundaries = [start];
+    let latest = start;
+    for (const stage of profile.stages.slice(1)) {
+      const point = boundary(stage.start, latest);
+      boundaries.push(point);
+      if (point !== end) latest = point;
+    }
+    for (let index = boundaries.length - 2; index > 0; index -= 1) {
+      if (boundaries[index] === end) boundaries[index] = boundaries[index + 1];
+    }
     const waits = calls.flatMap(event => {
       const result = results.get(event.data.callId);
       return event.data.name === 'ask_user_question' && result ? [[event.time, result.time]] : [];
     }).sort((a, b) => a[0] - b[0]);
-    const phases = stages.map((stage, index) => {
-      const from = [start, writing, reading][index];
-      const to = [writing, reading, end][index];
+    const phases = profile.stages.map(({name: stage}, index) => {
+      const from = boundaries[index];
+      const to = boundaries[index + 1] ?? end;
       let cursor = from.time;
       let waiting = 0;
       for (const [begin, finish] of waits) {
@@ -106,14 +118,15 @@ export function measureQuestions(events: Event[], dispatches: Dispatch[]) {
       }
       const tools = new Map<string, ToolCount>();
       for (const call of calls) {
-        const phase = firstSubmit && call.seq >= reading.seq ? 2 : draft && call.seq >= writing.seq ? 1 : 0;
+        const phase = boundaries.findLastIndex(point => point !== end && point.seq <= call.seq);
         if (phase !== index) continue;
         const name = call.data.name;
         const count = tools.get(name) ?? {calls: 0, failures: 0};
         const result = results.get(call.data.callId);
         count.calls += 1;
         if (result && (result.data.message?.isError ||
-          (name === 'dari_check' && /^(?:Error: )?CheckFailed\b/.test(resultText(result))))) {
+          (Object.hasOwn(profile.failurePrefixes ?? {}, name) &&
+            resultText(result).replace(/^Error: /, '').startsWith(profile.failurePrefixes[name])))) {
           count.failures += 1;
         }
         tools.set(name, count);
@@ -122,37 +135,73 @@ export function measureQuestions(events: Event[], dispatches: Dispatch[]) {
     });
     return [{
       task_id: question.task_id, task_index: question.task_index,
-      question_number: question.question_number, question_type: question.question_type,
+      question_number: question.question_number, question_type: question.question_type ?? null,
       total_ms: phases.reduce((sum, phase) => sum + phase.ms, 0), phases,
     }];
   });
 }
 
-type Row = ReturnType<typeof measureQuestions>[number] & {session: string};
-export function renderReport(rows: Row[]) {
+export type Row = ReturnType<typeof measureQuestions>[number] & {session: string};
+export type Verdict = 'correct' | 'incorrect' | 'incomplete';
+export type Assessment = {verdict: Verdict; reason?: string};
+export const questionKey = (session: string, task: number, question: number) =>
+  JSON.stringify([session, task, question]);
+
+export function renderReport(rows: Row[], profile: Profile = defaultProfile, path = '',
+  assessments = new Map<string, Assessment>()) {
   const seconds = (ms: number) => (ms / 1000).toFixed(1);
   const cell = (value: string) => value.replace(/\|/g, '&#124;').replace(/[\r\n]+/g, ' ');
-  const summary = [undefined, '问数', '报表', '渐进'].map(kind => {
-    const group = kind ? rows.filter(row => row.question_type === kind) : rows;
+  const line = (values: (string | number)[]) => '| ' + values.join(' | ') + ' |';
+  const stages = profile.stages.map(stage => cell(stage.name));
+  const separator = (fields: number) => line(Array<string>(fields).fill('---'));
+  const types = new Set(rows.map(row => row.question_type ?? '未标注'));
+  const summary = [null, ...types].map(kind => {
+    const group = kind === null ? rows : rows.filter(row => (row.question_type ?? '未标注') === kind);
     const totals = stages.map((_, index) => group.reduce((sum, row) => sum + row.phases[index].ms, 0));
-    return '| ' + [kind ?? '合计', group.length, ...totals.map(seconds),
-      seconds(totals.reduce((sum, ms) => sum + ms, 0))].join(' | ') + ' |';
+    return line([cell(kind ?? '合计'), group.length, ...totals.map(seconds),
+      seconds(totals.reduce((sum, ms) => sum + ms, 0))]);
+  });
+  const average = rows.length ? rows.reduce((sum, row) => sum + row.total_ms, 0) / rows.length : 0;
+  const scoring = profile.scoring;
+  const details = rows.map(row => {
+    const question = row.question_number ? row.task_id + ':' + row.question_number : row.task_id;
+    const phases = row.phases.map(phase => {
+      const calls = Object.values(phase.tools).reduce((sum, tool) => sum + tool.calls, 0);
+      return `${seconds(phase.ms)}s (${calls} 次调用)`;
+    });
+    const assessment = assessments.get(questionKey(row.session, row.task_index, row.question_number));
+    const position = cell(row.session) + ':' + row.task_index;
+    const label = cell(question);
+    const verdict = assessment ? {correct: '答对', incorrect: '答错', incomplete: '未完整交付'}[assessment.verdict] : '待评';
+    const values = scoring?.rules.map(rule => rule.metric === 'durationRatio'
+      ? (average ? row.total_ms / average : 0)
+      : row.phases.reduce((sum, phase) => sum + (Object.hasOwn(phase.tools, rule.tool)
+        ? phase.tools[rule.tool][rule.metric] : 0), 0)) ?? [];
+    const points = scoring?.rules.map((rule, index) => Math.max(0, ...rule.bands
+      .filter(band => band.gt !== undefined ? values[index] > band.gt : values[index] >= band.gte)
+      .map(band => band.points))) ?? [];
+    const highest = Math.max(0, ...points);
+    const score = !scoring ? 0 : assessment && assessment.verdict !== 'correct' ? scoring.incorrect
+      : points.filter(point => point > 0).length >= 2 ? Math.min(scoring.cap, highest + scoring.bonus) : highest;
+    return {position, label, phases, verdict, score, values, reason: cell(assessment?.reason ?? ''), row};
   });
   return [
-    '# 考官报告', '', '时间单位为秒，扣除派发后的调度等待和作答期间的澄清等待。学习、创作、回看三列同时显示各阶段的工具调用次数。首问仅显示题号。', '',
-    '## 汇总', '', '| 题型 | 已完成问数 | 学习 | 创作 | 回看 | 总计 |',
-    '| --- | ---: | ---: | ---: | ---: | ---: |', ...summary, '',
+    '# 考官报告', '', ...(path ? ['配置 ' + cell(path) + '，版本 ' + profile.version, ''] : []),
+    '时间单位为秒，扣除派发后的调度等待和作答期间的澄清等待。首问仅显示题号。', '',
+    '## 汇总', '', line(['题型', '已完成问数', ...stages, '总计']), separator(stages.length + 3), ...summary, '',
     '## 逐问记录', '',
-    '| 队列位置 | 题号 | 题型 | 非等待用时 | 学习 | 创作 | 回看 |',
-    '| --- | --- | --- | ---: | ---: | ---: | ---: |',
-    ...rows.map(row => {
-      const question = row.question_number ? row.task_id + ':' + row.question_number : row.task_id;
-      const phases = row.phases.map(phase => {
-        const calls = Object.values(phase.tools).reduce((sum, tool) => sum + tool.calls, 0);
-        return `${seconds(phase.ms)}s (${calls} 次调用)`;
-      });
-      return '| ' + [cell(row.session) + ':' + row.task_index, cell(question),
-        row.question_type ?? '未标注', `${seconds(row.total_ms)}s`, ...phases].join(' | ') + ' |';
-    }), '',
+    line(['队列位置', '题号', '题型', '非等待用时', ...stages, ...(scoring ? ['判定', '重点分'] : [])]),
+    separator(stages.length + 4 + (scoring ? 2 : 0)),
+    ...details.map(({position, label, phases, verdict, score, row}) =>
+      line([position, label, cell(row.question_type ?? '未标注'), `${seconds(row.total_ms)}s`, ...phases,
+        ...(scoring ? [verdict, score] : [])])), '',
+    ...(scoring ? [
+      '## 重点问题', '', line(['队列位置', '题号', '判定', '重点分', ...scoring.rules.map(rule =>
+        rule.metric === 'durationRatio' ? '净耗时 / 均值' : cell(rule.tool) + (rule.metric === 'calls' ? ' 调用' : ' 失败')), '理由']),
+      separator(5 + scoring.rules.length),
+      ...details.filter(item => item.score > 0).sort((a, b) => b.score - a.score).map(item =>
+        line([item.position, item.label, item.verdict, item.score, ...item.values.map((value, i) =>
+          scoring.rules[i].metric === 'durationRatio' ? value.toFixed(2) : value), item.reason])), '',
+    ] : []),
   ].join('\n');
 }

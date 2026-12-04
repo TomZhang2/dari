@@ -33,7 +33,7 @@ export function taskPlan(workspace: string, tasks: TaskFile[]): PlannedQuestion[
       return [{task_index, task_id, question_number: 0, question_count: 1, text: content}];
     }
     const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
-    const type = frontmatter?.match(/^type:\s*["']?(问数|报表|渐进)["']?\s*(?:#.*)?$/m)?.[1];
+    const type = frontmatter?.match(/^type:\s*([^\r\n#]+)(?:#.*)?$/m)?.[1]?.trim().replace(/^["']|["']$/g, '');
     const sec = sections(content);
     const followups = Object.keys(sec).filter(key => /^追问 \d+$/.test(key));
     const question_count = followups.length + 1;
@@ -43,7 +43,7 @@ export function taskPlan(workspace: string, tasks: TaskFile[]): PlannedQuestion[
       const text = question_number === 0 ? '任务 ' + name + '：' + sec['任务'] + intro : sec['追问 ' + question_number];
       if (!text) throw Error('追问编号须连续且正文非空：' + name);
       return {task_index, task_id, question_number, question_count,
-        question_type: type as PlannedQuestion['question_type'] ?? (followups.length ? '渐进' : undefined), text};
+        question_type: type || undefined, text};
     });
   });
 }

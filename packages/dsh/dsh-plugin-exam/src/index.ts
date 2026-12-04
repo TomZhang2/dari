@@ -1,9 +1,10 @@
-import {mkdir, readFile, realpath, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createExamRuntime, sessionName, waitForItems} from './runtime.ts';
 import {runDecisions} from './decisions.ts';
-import {renderReport} from './report.ts';
+import {defaultProfile, parseProfile, type Profile} from './profile.ts';
+import {questionKey, renderReport, type Assessment, type Row} from './report.ts';
 import {taskPlan, type TaskFile} from './questions.ts';
 
 export const inject = ['tools', 'systemPrompt'];
@@ -113,15 +114,16 @@ export function apply(ctx) {
       '创建或接入会话成功后即可用 exam_enqueue_tasks 追加任务，作答时也可追加到队尾，当前问继续作答。任务按数组顺序排列，path 相对于考官工作区，name 可以重复。_OPENING 通常放首位，文件全文作为一问。入队只追加，成功返回 sessions:[{session_name,queued}]，queued 是该会话的新增任务数。插件未设条数上限，可一次入队整卷。先解析全部文件再追加；追加阶段某会话失败时，其他会话可能已追加。',
       '首次用 exam_decide({items:{s1:{kind:"Advance"}}}) 派发队列首项，有 _OPENING 就先派开场白。作答中和有阻塞待办时拒绝 Advance。收到 Completed 后推进一次，未收到新的 Completed 前勿再次推进。澄清或审批待办优先处理。decisions 中 progress 为 dispatched 表示已派发，为 finished 表示队列耗尽并自动取消关注。再次入队后直接用 Advance 派发并恢复关注。',
       '按 pending 数组处理全部待办。session_name 是具名会话名，item_id 是待办 ID，kind 是 Completed、Clarification 或 Approval。context 记录从 0 开始的 task_index、task_id、从 0 开始的 question_number 和包含首问的 question_count，未绑定任务时可为 null。省略 items 表示等待，timeout 为 0–300 秒，默认 300。',
-      '多条澄清优先用一个 AnswerClarificationRequest，items 逐条填写 item_id 和按问题 ID 索引的 answers。普通澄清省略 advance 或传 false，可只回复部分待办。只有当前文件还有追问时，才可回答全部澄清并附 advance: true。C1–C5 无追问段，澄清省略 advance，完成后用 Advance 进入下一文件。',
+      '多条澄清优先用一个 AnswerClarificationRequest，items 逐条填写 item_id 和按问题 ID 索引的 answers。普通澄清省略 advance 或传 false，可只回复部分待办。只有当前文件还有追问时，才可回答全部澄清并附 advance: true。单问题在完成后用 Advance 进入下一文件。',
       '临时单题也用任务文件入队。手动 ask、submit、ack 已移除。先检查整个 pending，按会话汇总本轮所有可处理的待办，尽可能用一次 exam_decide 调用提交。重复处理后续回执，直到每个会话都返回 finished。暂时无待办时调用 exam_decide({}) 等待。',
-      '所有考生完成后调用 exam_report({})，在考官工作区生成考官报告.md。可用 sessions 指定会话。',
+      '创建考生前可用 exam_configure({path: "profiles/exam.json"}) 加载本轮配置。',
+      '所有考生完成后调用 exam_report({})，在配置的目录生成报告。可用 sessions 指定会话。',
       '审批用 Approve，item_id 填审批待办 ID，decision 仅接受 Allow 或 Reject，区分大小写。Unfollow 取消关注，Follow 主动关注。',
     ].join('\n'),
   });
   const repository = fileURLToPath(new URL('../../../../../', import.meta.url));
   type Connection = {runtime: ReturnType<typeof createExamRuntime>; base: string; workspaceDir: string};
-  type Examiner = {connections: Map<string, Connection>; sessions: Map<string, string>};
+  type Examiner = {connections: Map<string, Connection>; sessions: Map<string, string>; reportFilename?: string; configuration?: {path: string; profile: Profile}};
   const examiners = new Map<string, Examiner>();
 
   function examiner(exec): Examiner {
@@ -165,7 +167,7 @@ export function apply(ctx) {
       try {
         if (cwd && isLocal(connection.base)) await prepareLocalWorkspace(connection.workspaceDir, cwd);
         const result = await dispatch(connection, 'POST', attach ? '/attach' : '/new-session', name,
-          attach ? {sessionId: spec.session_id} : {cwd, title: name}, exec?.signal);
+          attach ? {sessionId: spec.session_id} : {cwd, title: name, agentPreset: state.configuration?.profile.agentPreset}, exec?.signal);
         return {name, connection: spec.connection, ...result};
       } catch (error) {
         state.sessions.delete(name);
@@ -312,27 +314,84 @@ export function apply(ctx) {
       return {sessions};
     },
   }, {
-    name: 'exam_report',
-    timeoutMs: 120_000,
-    description: '生成考官报告.md，汇总考生会话的逐问耗时及各阶段工具调用。',
+    name: 'exam_configure',
+    description: '从考官工作区读取本轮的统计及评分 JSON 配置。',
     parameters: {
-      type: 'object', additionalProperties: false,
-      properties: {sessions: {type: 'array', minItems: 1, uniqueItems: true, items: {type: 'string'}}},
+      type: 'object', additionalProperties: false, required: ['path'],
+      properties: {path: {type: 'string', minLength: 1}},
     },
     output,
-    async execute({sessions}, exec) {
+    async execute({path}, exec) {
+      const state = examiner(exec);
+      const cwd = exec?.agent?.session?.header?.cwd;
+      if (typeof cwd !== 'string' || !isAbsolute(cwd)) throw Error('无法识别考官工作区');
+      if (isAbsolute(path)) throw Error('配置路径须相对于考官工作区');
+      const root = await realpath(cwd);
+      const file = await realpath(resolve(root, path));
+      const offset = relative(root, file);
+      if (offset === '..' || offset.startsWith('../') || isAbsolute(offset)) throw Error('配置须位于考官工作区内');
+      const profile = parseProfile(await readFile(file, {encoding: 'utf8', signal: exec?.signal}));
+      if (state.sessions.size) throw Error('请在创建或接入考生会话前加载配置');
+      state.configuration = {path: offset, profile};
+      return {path: offset, version: profile.version};
+    },
+  }, {
+    name: 'exam_report',
+    timeoutMs: 120_000,
+    description: '生成带时间戳的考官报告，汇总考生会话的逐问耗时及各阶段工具调用。',
+    parameters: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        sessions: {type: 'array', minItems: 1, uniqueItems: true, items: {type: 'string'}},
+        assessments: {type: 'array', items: {
+          type: 'object', additionalProperties: false,
+          required: ['session', 'task_index', 'question_number', 'verdict'],
+          properties: {session: {type: 'string'}, task_index: {type: 'integer', minimum: 0},
+            question_number: {type: 'integer', minimum: 0},
+            verdict: {enum: ['correct', 'incorrect', 'incomplete']}, reason: {type: 'string'}},
+        }},
+      },
+    },
+    output,
+    async execute({sessions, assessments = []}, exec) {
       const state = examiner(exec);
       const workspace = exec?.agent?.session?.header?.cwd;
       if (typeof workspace !== 'string' || !isAbsolute(workspace)) throw Error('无法识别考官工作区');
-      const rows = [];
+      const profile = state.configuration?.profile ?? defaultProfile;
+      const rows: Row[] = [];
       for (const session of sessions ?? state.sessions.keys()) {
         const connection = state.connections.get(state.sessions.get(session));
         if (!connection) throw Error('会话未接入：' + session);
-        const report = await dispatch(connection, 'GET', '/report', session, {}, exec?.signal);
+        const report = await dispatch(connection, 'GET', '/report', session, {profile}, exec?.signal);
         rows.push(...report.rows.map(row => ({...row, session})));
       }
-      const path = join(workspace, '考官报告.md');
-      await writeFile(path, renderReport(rows), {encoding: 'utf8', flag: 'wx', signal: exec?.signal});
+      const keys = new Set(rows.map(row => questionKey(row.session, row.task_index, row.question_number)));
+      const verdicts = new Map<string, Assessment>();
+      for (const {session, task_index, question_number, verdict, reason} of assessments) {
+        const key = questionKey(session, task_index, question_number);
+        if (!keys.has(key) || verdicts.has(key)) throw Error('判定题项不存在或重复：' + key);
+        verdicts.set(key, {verdict, reason});
+      }
+      if (!state.reportFilename) {
+        const now = new Date();
+        const pad = (value: number) => String(value).padStart(2, '0');
+        const date = [now.getFullYear(), pad(now.getMonth() + 1), pad(now.getDate())].join('');
+        const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(pad).join('');
+        state.reportFilename = 'exam-' + date + '-' + time + '.md';
+      }
+      const directory = resolve(workspace, profile.reportDir ?? '.');
+      const path = join(directory, state.reportFilename);
+      await mkdir(directory, {recursive: true});
+      const temporary = await mkdtemp(join(directory, '.exam-report-'));
+      try {
+        const draft = join(temporary, state.reportFilename);
+        await writeFile(draft, renderReport(rows, profile, state.configuration?.path, verdicts),
+          {encoding: 'utf8', signal: exec?.signal});
+        exec?.signal?.throwIfAborted();
+        await rename(draft, path);
+      } finally {
+        await rm(temporary, {recursive: true, force: true});
+      }
       return {path, questions: rows.length};
     },
   }, {
