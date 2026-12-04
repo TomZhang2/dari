@@ -123,7 +123,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
     const env=environment(exec,false);
     const result=await modelRequest(env.entry,{method,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus},exec.signal);
     exec.signal?.throwIfAborted();
-    return {text:'Succeed\n-------\n'+result.types.map((t:any)=>'- '+t.name+': '+t.type).join('\n')+(result.warnings?'\n\n'+result.warnings:'')};
+    return {text:'Succeed\n-------\n'+result.types.map((t:any)=>'- '+t.name+': '+t.type+(typeof t.maxRows==='number'?'（静态上界 '+t.maxRows+' 行）':'')).join('\n')+(result.warnings?'\n\n'+result.warnings:'')};
    }
    const env=environment(exec);
    if(!env.entry.settings.dataFile&&needsDataFile)throw Error('DARI requires the workspace dataFile');

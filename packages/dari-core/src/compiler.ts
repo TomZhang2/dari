@@ -122,7 +122,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   return remote.complete;
  }
  function warnRemoteSample(input:Plan,operation:Node,fields:Node[]=[]){
-  const pending=[input],seen=new Set<Plan>(),takes=new Set<Node>();
+  const pending=[input],seen=new Set<Plan>(),takes=new Map<Node,{binding:string;grouped:boolean}>();
   while(pending.length){
    const plan=pending.pop()!;
    if(seen.has(plan))continue;
@@ -130,15 +130,15 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    if(plan.input)pending.push(plan.input);
    for(const {binding} of plan.sources??[]){
     const remote=remoteInputs.get(binding);
-    if(remote?.take&&!takes.has(remote.take)&&!completeRemote(remote))takes.add(remote.take);
+    if(remote?.take&&!takes.has(remote.take)&&!completeRemote(remote))takes.set(remote.take,{binding,grouped:remote.intent.steps.some(step=>step.kind==='group_by'||step.kind==='group_by_identity'||step.kind==='project'&&step.value.kind==='record'&&Object.values(step.value.fields).some(field=>field.kind==='member'&&field.member.kind==='measure'))});
     const upstream=p.bindings.get(binding)?.plan;
     if(upstream)pending.push(upstream);
    }
   }
-  for(const take of takes)p.warnings.push({
+  for(const [take,{binding,grouped}] of takes)p.warnings.push({
    at:operation.at,end:operation.end,asset,stage:'type',severity:'warning',code:'remote-take-incomplete',
    message:'本地 '+operation.name+' 依赖远端 take('+take.args[0].value+')，结果可能缺少未取回的记录',
-   reason:'当前模型未证明远端筛选结果能在该取数上限内完整返回',
+   reason:'远端结果 '+binding+' 的'+(grouped?'聚合组数':'明细行数')+'尚未证明能在该上限内完整返回',
    suggestion:remoteSumSuggestion(input,fields,take)??'若题意针对完整范围，在远端取数前执行统计、去重或排名'
   });
  }
@@ -374,7 +374,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   });
   if(/correlated EXISTS/.test(message))return new Fault(message,query.at,{stage:'model',code:'relation-grain',reason:'关联可能使聚合来源的同一行被重复计入',suggestion:'如果关联只用于筛选根节点，使用 exists(Relation, from_node, to_node, peer_predicate)，再投影根节点的度量'});
   if(/^union_all branch .*requires cast_as/.test(message))return new Fault(message,focus?.start??query.at,{
-   stage:'model',code:'union-alignment',suggestion:'在各分支筛选后用同一个模型目标执行 cast_as，再投影要合并的列'
+   stage:'model',code:'union-alignment',suggestion:'设备列使用同一个 cast_as 目标后再投影。cast_as 后只能引用目标公开成员。若要合并关联实体，使用 connect 后直接投影同一目标数据集的相同成员，并对齐列名和顺序。'
   });
   if(/^union_all branch .*Schema mismatch/.test(message))return new Fault(message,focus?.start??query.at,{
    stage:'model',code:'union-schema',suggestion:'按诊断对齐各分支的投影列名、顺序和业务类型'
@@ -751,6 +751,14 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   }else if(!branches&&(n.start.k!=='ref'||n.start.path.length!==1||!aliases.has(n.start.path[0])))err(n.start,'Model plan requires a bound model node or a lowered pair input');
   function expression(value:Node,allowNotNone=false):QueryExprType {const result=expressionValue(value,allowNotNone);modelLocations.set(result,value);return result;}
   function expressionValue(value:Node,allowNotNone=false):QueryExprType {
+   if(value.k==='call'&&['count','sum','avg','min','max','device_count'].includes(value.name)){
+    if(branches)err(value,'Unsupported aggregate in remote union_all projection: '+value.name,{
+     code:'remote-union-aggregate',suggestion:'在 group_by 后直接投影 count()、device_count()、sum(列) 或 avg(列)。'
+    });
+    err(value,'Remote aggregation requires a published model measure: '+value.name,{
+     code:'remote-model-measure',suggestion:'在 project 中引用该数据集发布的度量。按实体身份分组时，先使用 group_by_identity(节点)。'
+    });
+   }
    // Expressions independent of model rows are evaluated locally and sent as typed parameters.
    if(value.k==='call'&&['to_datetime_utc','utc_bucket','calendar_bucket'].includes(value.name)&&!usesNode(value)){
     const type=infer(value);return {kind:'parameter',index:parameters.push(value)-1,type};
@@ -878,8 +886,8 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     const fields:Record<string,QueryExprType>=Object.create(null);
     for(const {name,value} of record.fields){
      if(Object.hasOwn(fields,name))err(value,'Duplicate field '+name);
-     if(value.k==='call'&&step.name==='project'&&['sum','count','device_count'].includes(value.name)){
-      if(value.args.length!==(value.name==='sum'?1:0))err(value,'Use sum(column) or count()');
+     if(value.k==='call'&&step.name==='project'&&['sum','avg','count','device_count'].includes(value.name)){
+      if(value.args.length!==(['sum','avg'].includes(value.name)?1:0))err(value,'Use sum(column), avg(column), count(), or device_count()');
       fields[name]={kind:'call',name:value.name,args:value.args.map(expression)};
      }else fields[name]=expression(value);
     }
