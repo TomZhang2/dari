@@ -1,8 +1,9 @@
-import {mkdir, readFile, realpath} from 'node:fs/promises';
+import {mkdir, readFile, realpath, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createExamRuntime, sessionName, waitForItems} from './runtime.ts';
 import {runDecisions} from './decisions.ts';
+import {renderReport} from './report.ts';
 import {taskPlan, type TaskFile} from './questions.ts';
 
 export const inject = ['tools', 'systemPrompt'];
@@ -114,6 +115,7 @@ export function apply(ctx) {
       '按 pending 数组处理全部待办。session_name 是具名会话名，item_id 是待办 ID，kind 是 Completed、Clarification 或 Approval。context 记录从 0 开始的 task_index、task_id、从 0 开始的 question_number 和包含首问的 question_count，未绑定任务时可为 null。省略 items 表示等待，timeout 为 0–300 秒，默认 300。',
       '多条澄清优先用一个 AnswerClarificationRequest，items 逐条填写 item_id 和按问题 ID 索引的 answers。普通澄清省略 advance 或传 false，可只回复部分待办。只有当前文件还有追问时，才可回答全部澄清并附 advance: true。C1–C5 无追问段，澄清省略 advance，完成后用 Advance 进入下一文件。',
       '临时单题也用任务文件入队。手动 ask、submit、ack 已移除。先检查整个 pending，按会话汇总本轮所有可处理的待办，尽可能用一次 exam_decide 调用提交。重复处理后续回执，直到每个会话都返回 finished。暂时无待办时调用 exam_decide({}) 等待。',
+      '所有考生完成后调用 exam_report({})，在考官工作区生成考官报告.md。可用 sessions 指定会话。',
       '审批用 Approve，item_id 填审批待办 ID，decision 仅接受 Allow 或 Reject，区分大小写。Unfollow 取消关注，Follow 主动关注。',
     ].join('\n'),
   });
@@ -308,6 +310,30 @@ export function apply(ctx) {
         ...await dispatch(connection, 'POST', '/enqueue-tasks', session, {plan}, exec?.signal),
       })));
       return {sessions};
+    },
+  }, {
+    name: 'exam_report',
+    timeoutMs: 120_000,
+    description: '生成考官报告.md，汇总考生会话的逐问耗时及各阶段工具调用。',
+    parameters: {
+      type: 'object', additionalProperties: false,
+      properties: {sessions: {type: 'array', minItems: 1, uniqueItems: true, items: {type: 'string'}}},
+    },
+    output,
+    async execute({sessions}, exec) {
+      const state = examiner(exec);
+      const workspace = exec?.agent?.session?.header?.cwd;
+      if (typeof workspace !== 'string' || !isAbsolute(workspace)) throw Error('无法识别考官工作区');
+      const rows = [];
+      for (const session of sessions ?? state.sessions.keys()) {
+        const connection = state.connections.get(state.sessions.get(session));
+        if (!connection) throw Error('会话未接入：' + session);
+        const report = await dispatch(connection, 'GET', '/report', session, {}, exec?.signal);
+        rows.push(...report.rows.map(row => ({...row, session})));
+      }
+      const path = join(workspace, '考官报告.md');
+      await writeFile(path, renderReport(rows), {encoding: 'utf8', flag: 'wx', signal: exec?.signal});
+      return {path, questions: rows.length};
     },
   }, {
     name: 'exam_create_sessions',

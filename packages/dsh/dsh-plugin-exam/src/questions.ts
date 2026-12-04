@@ -1,3 +1,4 @@
+import type {PlannedQuestion} from './report.ts';
 import {readFileSync, realpathSync} from 'node:fs';
 import {isAbsolute, relative, resolve} from 'node:path';
 
@@ -13,7 +14,7 @@ function sections(text) {
   return out;
 }
 
-export function taskPlan(workspace: string, tasks: TaskFile[]) {
+export function taskPlan(workspace: string, tasks: TaskFile[]): PlannedQuestion[] {
   if (!isAbsolute(workspace ?? '')) throw Error('无法识别考官工作区');
   const directory = realpathSync(workspace);
   return tasks.flatMap(({name, path}, task_index) => {
@@ -31,6 +32,8 @@ export function taskPlan(workspace: string, tasks: TaskFile[]) {
       if (!content) throw Error('开场白文件为空：' + path);
       return [{task_index, task_id, question_number: 0, question_count: 1, text: content}];
     }
+    const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
+    const type = frontmatter?.match(/^type:\s*["']?(问数|报表|渐进)["']?\s*(?:#.*)?$/m)?.[1];
     const sec = sections(content);
     const followups = Object.keys(sec).filter(key => /^追问 \d+$/.test(key));
     const question_count = followups.length + 1;
@@ -39,7 +42,8 @@ export function taskPlan(workspace: string, tasks: TaskFile[]) {
       const intro = sec['进入'] ? '\n\n' + sec['进入'] : '';
       const text = question_number === 0 ? '任务 ' + name + '：' + sec['任务'] + intro : sec['追问 ' + question_number];
       if (!text) throw Error('追问编号须连续且正文非空：' + name);
-      return {task_index, task_id, question_number, question_count, text};
+      return {task_index, task_id, question_number, question_count,
+        question_type: type as PlannedQuestion['question_type'] ?? (followups.length ? '渐进' : undefined), text};
     });
   });
 }

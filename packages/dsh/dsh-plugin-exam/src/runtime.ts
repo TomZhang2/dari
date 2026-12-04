@@ -1,3 +1,4 @@
+import {measureQuestions, type Dispatch, type PlannedQuestion} from './report.ts';
 import {resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 
@@ -60,14 +61,6 @@ function publicItem(item) {
 
 // ── 服务 ───────────────────────────────────────────────────────────────────────
 
-type PlannedQuestion = {
-  task_index: number;
-  task_id: string;
-  question_number: number;
-  question_count: number;
-  text: string;
-};
-
 function sessionHandler(state, cwd, loadState) {
   // 状态机：none → idle → running → pending → running → idle
   let sessionId = state.sessionId;
@@ -81,6 +74,7 @@ function sessionHandler(state, cwd, loadState) {
   let question = state.question ?? null;
   let plan: PlannedQuestion[] = [];
   let position = -1;
+  const dispatches: Dispatch[] = [];
   let queueFinished = false;
   let advancing = false;
   let context: Omit<PlannedQuestion, 'text'> | null = null;
@@ -238,7 +232,10 @@ function sessionHandler(state, cwd, loadState) {
       offered.delete(item.kind);
       lastReconcile = -Infinity;
       phase = pendingInputs.length ? 'pending' : 'running';
-      if (next) position += 1;
+      if (next) {
+        dispatches.push({question: next, after: seqAtTurnStart, answers});
+        position += 1;
+      }
     } catch (error) {
       if (next) {
         for (const pending of pendingInputs) {
@@ -345,6 +342,7 @@ function sessionHandler(state, cwd, loadState) {
           questionId: next.task_id, nextContext: questionContext(next),
         });
         if (reply.code >= 400) return reply;
+        dispatches.push({question: next, after: seqAtTurnStart, requestId});
         position += 1;
         queueFinished = false;
         return send(200, {status: 'accepted', progress: {progress: 'dispatched', context}});
@@ -385,6 +383,31 @@ function sessionHandler(state, cwd, loadState) {
       } finally {
         advancing = false;
       }
+    }
+
+    if (method === 'GET' && path === '/report') {
+      const snapshot = [...dispatches];
+      if (!snapshot.length) return send(200, {rows: []});
+      if (advancing || sendingPrompt || phase !== 'idle') throw Error('请在当前问完成后生成考官报告');
+      const events = new Map();
+      let throughSeq: number | undefined;
+      let beforeSeq: number | undefined;
+      const after = snapshot[0].after;
+      while (true) {
+        const page = await rpc(loadState(), 'session/events', {
+          address: {kind: 'session', sessionId}, throughSeq, beforeSeq, maxMessages: 100,
+        }, AbortSignal.timeout(10000));
+        throughSeq ??= page.cursor;
+        const records = page.records.map(record => record.event);
+        for (const event of records) if (event.seq > after) events.set(event.seq, event);
+        if (!page.hasMore || records.some(event => event.seq <= after)) break;
+        const oldest = records[0]?.seq;
+        if (oldest === undefined || (beforeSeq !== undefined && oldest >= beforeSeq)) {
+          throw Error('DSH 轨迹分页未推进');
+        }
+        beforeSeq = oldest;
+      }
+      return send(200, {rows: measureQuestions([...events.values()].sort((a, b) => a.seq - b.seq), snapshot)});
     }
 
     if (method === 'GET' && path === '/state') return send(200, { sessionId: sessionId ?? null, cwd, phase, pending: pendingInputs.map(publicItem) });
@@ -520,7 +543,7 @@ export function createExamRuntime({defaultCwd, loadState}: {
     let session = sessions.get(name);
     if (!create && !session?.created()) throw Error('会话不存在：' + name);
     if (!session) {
-      session = sessionHandler(initialState ?? {}, initialState?.cwd ?? defaultCwd, loadState);
+      session = sessionHandler(initialState ?? {}, initialState?.cwd ?? defaultCwd ?? null, loadState);
       sessions.set(name, session);
     }
     return session;
@@ -547,7 +570,7 @@ export function createExamRuntime({defaultCwd, loadState}: {
         if (closed) throw Error('考官连接已关闭');
         if (sessions.has(name)) throw Error('会话名已存在：' + name);
         if ([...sessions.values()].some(session => session.id() === sessionId)) throw Error('该 DSH 会话已接入');
-        const cwd = view.cwd ?? view.header?.cwd;
+        const cwd = view.cwd ?? view.header?.cwd ?? null;
         const phase = view.running || view.queue?.length || view.pendingInput?.length ? 'running' : 'idle';
         getSession(name, true, {sessionId, cwd, phase, seqAtTurnStart: phase === 'running' ? view.cursor : -1});
         return send({name, sessionId, cwd, phase});

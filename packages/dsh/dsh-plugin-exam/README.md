@@ -66,3 +66,9 @@ exam_decide({ items: { s1: { kind: "Advance" } } })
 2. 在同一次 `exam_decide` 中，对每个会话提交 `Advance`。
 3. 检查回执中的整个 `pending`，尽可能在一次 `exam_decide` 调用中提交所有本轮可处理的待办。按会话把 `Completed` 转成 `Advance`，把多条澄清合成一个 `AnswerClarificationRequest`，审批用 `Approve`。同一会话本轮只提交一个决定。C1–C5 没有追问段，澄清时省略 `advance`。
 4. 检查 `decisions`。如有失败，按会话检查错误与当前待办再重试。某会话的 `progress` 为 `finished` 时标记收卷。全部收卷前如暂时没有待办，调用 `exam_decide({})` 等待。
+
+## 考官报告
+
+收卷后调用 `exam_report({})`，在考官工作区生成 `考官报告.md`。可以用 `exam_report({sessions: ["s1", "s2"]})` 指定会话。已有同名报告时，先将其归档。
+
+报告按题目 frontmatter 的 `type` 汇总，逐问记录学习、创作、回看的净耗时与各工具调用次数。计时从考生开始作答到该问结束，各段扣除澄清等待。学习在首次写稿时结束，创作在首次成功提交时结束。带 `advance: true` 的澄清以工具调用结束上一问，以澄清回执开始下一问。报告使用当前考官会话的派发记录，开场白不计入统计。
