@@ -41,6 +41,15 @@ data top = query! {
 
 同一模型的多个远端分支可以各自筛选、投影，再在一个 `query_remote!` 中用 `a |> union_all(b)` 合并。分支使用同名、同序、业务类型一致的列，可以用固定标量区分来源。合并保留重复行，任一分支可空的列在结果中也可空。合并后按结果列统一排序，再用 `top(N)` 或 `take(N)` 限制返回行数。`take(N)` 的总数覆盖所有分支的完整结果。 如需按同一业务身份统计，可直接用 `merged |> count_distinct(merged.device_id)` 结束远端查询。它跨所有分支去重，忽略空值，并返回一行 `{count: Int}`。 合并后也可以先用 `group_by({key: merged.key})` 分组，再用 `project({key: grouped.key, n: count()})` 或 `sum(grouped.n)` 聚合。此时 `take(N)` 的总数按聚合后的分组计算。
 
+两支已将同一指标的逐条采样投影为 `cpu` 时，可以在合并后用空键分组，对全部非空采样等权求均值。聚合投影返回一行，直接结束远端查询。
+
+```dari
+let merged = net |> union_all(pon);
+merged |> group_by({}) |> project({avg_cpu: avg(merged.cpu), n: count()})
+```
+
+`n` 是合并后的总行数，均值为 `None` 表示没有有效采样。
+
 IC 的跨设备域清单要求各分支先用模型发布的共同类型对齐。可在各设备源上筛选后直接使用 `cast_as(ic::DeviceBase)`。转换提供统一的 `device_id`、`name`、`ip` 和 `_kind` 列。按 IP 查找未知设备域的全部设备时，以各域台账为准。将已转换分支在同一个远端查询中 `union_all`。同 IP 的不同身份各保留一行。使用各域原生分类或其他详情时，按具体设备域查询。
 
 ```telora
