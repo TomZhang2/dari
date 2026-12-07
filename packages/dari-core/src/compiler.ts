@@ -900,6 +900,22 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     const value=step.args[0];
     if(step.args.length!==1||value.k!=='ref'||value.path.length!==1||!aliases.has(value.path[0]))err(step,'group_by_identity requires a bound model node');
     steps.push({kind:'group_by_identity',node:aliases.get(value.path[0])!});
+   }else if(step.name==='top_per'){
+    if(pair||branches||steps.at(-1)?.kind!=='project')err(step,'Remote top_per requires a model projection immediately before it');
+    const column=(value:Node)=>{
+     const expr=expression(value);
+     if(expr.kind!=='output')return err(value,'Remote top_per requires projected columns');
+     return expr.name;
+    };
+    const count=step.args.at(-1);
+    if(step.args.length<3||count.k!=='literal'||!Number.isInteger(count.value)||count.value<1||count.value>MAX_RESULT_ROWS)err(step,'top_per requires partition keys, ordering, and a static count in 1..500');
+    const keys=fieldsOf(step.args[0]).map(field=>column(field.value));
+    if(!keys.length)err(step,'top_per requires at least one partition key');
+    const terms=step.args.slice(1,-1).map((term:Node)=>{
+     if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,'top_per ordering requires asc/desc terms');
+     return {direction:term.name==='desc'?'Desc' as const:'Asc' as const,column:column(term.args[0])};
+    });
+    steps.push({kind:'top_per',keys,terms,count:count.value});
    }else if(step.name==='order_by'){
     if(!step.args.length)err(step,'order_by requires an ordering');
     const terms=step.args.map((term:Node)=>{

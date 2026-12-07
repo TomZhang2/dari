@@ -41,6 +41,7 @@ export type QueryOperation =
     {kind:'group_by_identity';node:number} |
     {kind:'filter';predicate:QueryExprType} |
     {kind:'project';value:QueryExprType} |
+    {kind:'top_per';keys:string[];terms:{direction:'Asc'|'Desc';column:string}[];count:number} |
     {kind:'order_by';terms:{direction:'Asc'|'Desc';value:QueryExprType}[]} |
     {kind:'take';count:number} |
     {kind:'count_distinct';column:string} |
@@ -144,6 +145,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'filter':body=expression(step.predicate);break;
                 case 'group_by':
                 case 'project':body=expression(step.value);break;
+                case 'top_per':body={keys:step.keys,terms:step.terms,count:step.count};break;
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
                 case 'cast_as':body={target:step.target};break;
                 case 'group_by_identity':body={node:intent.nodes[step.node].id};break;
