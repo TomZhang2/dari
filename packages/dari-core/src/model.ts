@@ -94,10 +94,18 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
     function mark<T extends object>(wire:T,source:object):T{const entry=sourceOf(source);if(entry)evidence.set(wire,entry);return wire;}
     const constants=new Map<number,unknown>(),parameterTypes=new Map<number,Type>();
     let next=0;
-    function scan(e:QueryExprType){if(e.kind==='calendar_bucket')scan(e.timeZone);if(e.kind==='parameter')next=Math.max(next,e.index+1);if(e.kind==='binary'){scan(e.left);scan(e.right);}if(e.kind==='unary')scan(e.value);if(e.kind==='record')Object.values(e.fields).forEach(scan);if(e.kind==='call')e.args.forEach(scan);}
+    function scan(e:QueryExprType){if(e.kind==='calendar_bucket')scan(e.timeZone);if(e.kind==='subnet')scan(e.value);if(e.kind==='parameter')next=Math.max(next,e.index+1);if(e.kind==='binary'){scan(e.left);scan(e.right);}if(e.kind==='unary')scan(e.value);if(e.kind==='record')Object.values(e.fields).forEach(scan);if(e.kind==='call')e.args.forEach(scan);}
     function scanIntent(intent:IntentType){
         intent.branches?.forEach(scanIntent);
-        for(const s of intent.steps){if(s.kind==='filter')scan(s.predicate);if(s.kind==='project')scan(s.value);if(s.kind==='order_by')s.terms.forEach(t=>scan(t.value));}
+        for(const step of intent.steps){
+            switch(step.kind){
+                case 'exists':
+                case 'filter': scan(step.predicate); break;
+                case 'group_by':
+                case 'project': scan(step.value); break;
+                case 'order_by': step.terms.forEach(term=>scan(term.value)); break;
+            }
+        }
     }
     scanIntent(intent);
     function encode(intent:IntentType):object{

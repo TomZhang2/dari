@@ -157,7 +157,22 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 let type=parameterTypes.get(index);
                 if(type?.kind==='option')type=type.inner;
                 const unwrapped=value?.tag==='None'?null:value?.tag==='Some'?value.value:value;
-                const encoded=parameter!==undefined&&unwrapped!==null&&type?.codec?type.codec.encode(unwrapped):unwrapped;
+                let encoded=unwrapped;
+                if(parameter!==undefined&&unwrapped!==null&&type?.codec){
+                    try{
+                        encoded=type.codec.encode(unwrapped);
+                    }catch(error){
+                        const actual=typeof unwrapped==='number'
+                            ? Number.isSafeInteger(unwrapped)?'Int':'Float'
+                            : typeof unwrapped==='string'?'String'
+                            : typeof unwrapped==='boolean'?'Bool'
+                            : Array.isArray(unwrapped)?'Array':'Object';
+                        const expected=show(type);
+                        const detail=error instanceof Error&&error.message!=='invalid model scalar'
+                            ? ' ('+error.message+')' : '';
+                        throw new TypeError('远端查询参数 '+(index+1)+' 无法编码为 '+expected+'，实际值类型为 '+actual+detail,{cause:error});
+                    }
+                }
                 const nativeBoolean = (dialect === 'Postgres' || positional) &&
                     typeof unwrapped === 'boolean' && type?.name === 'Bool';
                 bindings.push(nativeBoolean ? unwrapped : encoded);
