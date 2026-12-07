@@ -124,7 +124,7 @@ query! 可连续 filter、project，也可在 take 后继续处理有界表。�
 
 每个顶层 query_remote! 数据节点必须证明不超过 500 行；每个 Table 或图表输入必须证明不超过 110 行。已知输入上界时不强制重复 take。take_opt 改变容器类型，不能继续应用表算子。group_by 产生待投影的分组契约，只接受 project 消费；重复分组会给出分组诊断，不伪装成投影位置错误。
 
-远端聚合后可以接 `top_per`。例如投影包含设备 ID、日期和度量的日聚合后，使用 `daily |> top_per({device: daily.device_id}, desc(daily.rate), asc(daily.day), 1) |> order_by(desc(daily.rate), asc(daily.device_id)) |> top(5)`。分区键和排序键引用当前投影的列。分区内的条数限制作用于每个分区，末尾的全局排序和取数限制远端返回行数。
+远端明细或聚合投影后可以接 `top_per`。取每台设备最新采样时，先过滤无效采样，投影设备标识、采样时间、业务排序键和所需值，再按设备分区、采样时间降序取一条，最后全局排序和限行。例如投影包含设备 ID、日期和度量的日聚合后，使用 `daily |> top_per({device: daily.device_id}, desc(daily.rate), asc(daily.day), 1) |> order_by(desc(daily.rate), asc(daily.device_id)) |> top(5)`。分区键和排序键引用当前投影的列。分区内的条数限制作用于每个分区，末尾的全局排序和取数限制远端返回行数。
 
 
 远端聚合可用末端 `pivot({index: $.hour, columns: $.category, values: $.metric, max_rows: 48, max_columns: 12})`。当前模型检查接受两个非空分组维度和一个度量的投影。结果类型为 `Pivot(Index, Key, Value)`，可直接作为 `Table` 或 `LineChart` 的 `data`，横轴、序列和指标来自 pivot 配置。检查时从有限枚举或显式键筛选证明序列数不超过 `max_columns`。SQLite 在远端分别核验整个结果的行数和序列数，超出任一预算时提交整次失败。图表的行数限制按索引轴计算。

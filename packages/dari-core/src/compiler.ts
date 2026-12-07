@@ -471,7 +471,17 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     const arity=n.name==='to_datetime_tz'?2:1;
     if(n.args.length!==arity)err(n,n.name+' requires an instant'+(arity===2?' and an IANA time zone':''));
     const source=infer(n.args[0],env,aggregate,groupKeys);
-    if(!timeType(source))err(n,'Time conversion requires EpochMillis, DateTimeUtc or DateTimeTz; got '+show(source),{code:'time-semantics',reason:'Int 或 String 的存储表示没有自动赋予时间语义',suggestion:'先核对来源的时间编码和单位；确为毫秒整数时用 EpochMillis 构造，确为 ISO 时间字符串时用 DateTimeUtc 构造，再显式转换；不要猜测秒与毫秒'});
+    if(!timeType(source)){
+     const message='Time conversion requires EpochMillis, DateTimeUtc or DateTimeTz; got '+show(source);
+     if(present(source).name==='LocalDate'){
+      err(n,message,{
+       code:'time-semantics',
+       reason:'LocalDate 只表示日历日期。确定日期边界对应的时刻需要业务时区。',
+       suggestion:'在顶层 data 或 do 中，用 date_range(start_date, end_date) 构造半开日期区间，单个自然日也可用 calendar_period(date, CalendarUnit::Day)。用 at_zone(dates, zone) 按查询口径指定的时区得到 TimeRange。若口径明确为 UTC，可用 TimeZone("UTC")。区间的 .start 和 .end 已是 EpochMillis。例如 at_zone(calendar_period(date, CalendarUnit::Day), ctx.tz).start。若日期可空，请先处理空值。'
+      });
+     }
+     err(n,message,{code:'time-semantics',reason:'Int 或 String 的存储表示没有自动赋予时间语义',suggestion:'先核对来源的时间编码和单位；确为毫秒整数时用 EpochMillis 构造，确为 ISO 时间字符串时用 DateTimeUtc 构造，再显式转换；不要猜测秒与毫秒'});
+    }
     let nullable=source.kind==='option';
     if(arity===2){const zone=infer(n.args[1],env,aggregate,groupKeys);if(semantic(present(zone))!=='TimeZone')err(n,'Time zone requires TimeZone; use ctx.tz from context! or TimeZone("Asia/Shanghai")');nullable ||= zone.kind==='option';}
     const output=scalar(n.name==='to_epoch_millis'?'EpochMillis':n.name==='to_datetime_utc'?'DateTimeUtc':'DateTimeTz');return n.resolvedType=nullable?optional(output):output;
@@ -531,7 +541,21 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    if(n.name==='input')err(n,'input() requires an explicitly typed declaration: data request: Params = input();');
    if(['count','sum','avg','min','max'].includes(n.name)){
     if(!aggregate)err(n,'Aggregate only allowed in grouped projection');if(n.name==='count'){if(n.args.length>1)err(n,'count accepts zero or one column');if(n.args.length)infer(n.args[0],env);return scalar('Int');}
-    if(n.args.length!==1)err(n,'Aggregate requires one column');const t=present(infer(n.args[0],env));if(!numeric(t))err(n,'Aggregate requires numeric column');calculation(n,t,({sum:'Sum',avg:'Mean',min:'Min',max:'Max'} as Record<string,string>)[n.name]);if(n.name==='avg'&&t.kind==='nominal'&&storage(t).type==='Int'&&!t.meanResult)err(n,'Nominal integer avg requires a model-declared floating meanResult',{code:'mean-result-type',reason:'整数业务类型不能保证均值仍为整数',suggestion:'由模型发布对应的浮点业务均值类型；不要剥离业务类型来绕过检查'});if(n.name==='avg'&&t.meanResult&&(!numeric(t.meanResult)||storage(t.meanResult).type!=='Float'||storage(t.meanResult).nullable))err(n,'Model meanResult requires a non-optional floating type',{code:'mean-result-type',reason:'均值可以包含小数；模型应提供浮点业务类型，聚合器统一处理空集',suggestion:'修正模型发布的 meanResult 类型，保留业务身份，不将结果降为原始数值'});return optional(n.name==='avg'?(t.meanResult??(t.kind==='nominal'?t:scalar('Float'))):t);
+    if(n.args.length!==1)err(n,'Aggregate requires one column');
+    const t=present(infer(n.args[0],env));
+    if(!numeric(t)){
+     const temporal=timeType(t)||semantic(t)==='LocalDate'||t.name==='Date';
+     if(temporal&&(n.name==='min'||n.name==='max')){
+      const direction=n.name==='max'?'desc':'asc';
+      err(n,'Aggregate '+n.name+' does not accept '+show(t),{
+       code:'aggregate-temporal',
+       reason:'时间字段可比较和排序。to_epoch_millis(...) 返回 EpochMillis，仍是时间类型。',
+       suggestion:'先排除空时间。取整份输入的极值行时，用 order_by('+direction+'(rows.ts)) |> top(1)。若要每组取一行，在完整输入上使用 top_per({key: rows.key}, '+direction+'(rows.ts), 1)，并按需要追加稳定的排序键。若数据来自远端，先在 query_remote! 中投影分区键、排序键和所需列，再用 top_per，最后全局排序并取所需条数。'
+      });
+     }
+     err(n,'Aggregate requires numeric column');
+    }
+    calculation(n,t,({sum:'Sum',avg:'Mean',min:'Min',max:'Max'} as Record<string,string>)[n.name]);if(n.name==='avg'&&t.kind==='nominal'&&storage(t).type==='Int'&&!t.meanResult)err(n,'Nominal integer avg requires a model-declared floating meanResult',{code:'mean-result-type',reason:'整数业务类型不能保证均值仍为整数',suggestion:'由模型发布对应的浮点业务均值类型；不要剥离业务类型来绕过检查'});if(n.name==='avg'&&t.meanResult&&(!numeric(t.meanResult)||storage(t.meanResult).type!=='Float'||storage(t.meanResult).nullable))err(n,'Model meanResult requires a non-optional floating type',{code:'mean-result-type',reason:'均值可以包含小数；模型应提供浮点业务类型，聚合器统一处理空集',suggestion:'修正模型发布的 meanResult 类型，保留业务身份，不将结果降为原始数值'});return optional(n.name==='avg'?(t.meanResult??(t.kind==='nominal'?t:scalar('Float'))):t);
    }
    if(n.name==='unwrap_or'){
     if(n.args.length!==2)err(n,'unwrap_or! requires value and fallback');
@@ -874,7 +898,27 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     if(!r)err(relation,'Unknown published Relation symbol '+relation.path[0]);
     if(a===undefined||b===undefined)err(step,'connect endpoints must be declared model nodes');
     if(step.name==='exists')steps.push({kind:'exists',relation:r!,from:a!,to:b!,predicate:expression(predicate)});
-    else steps.push({kind:'connect',relation:r!,from:a!,to:b!});
+    else {
+     const actualFrom=nodes[a!].dataset;
+     const actualTo=nodes[b!].dataset;
+     if(r!.from!==actualFrom.id||r!.to!==actualTo.id){
+      const publishedDatasets=Object.values(model!.datasets);
+      const datasetSymbol=(id:string)=>publishedDatasets.find(dataset=>dataset.id===id)?.symbol??id;
+      const candidates=[...new Set(Object.values(model!.relations??{})
+       .filter(candidate=>candidate.from===actualFrom.id&&candidate.to===actualTo.id)
+       .map(candidate=>candidate.symbol))].sort();
+      err(step,'Relation '+r!.symbol+' does not match the declared connect endpoints',{
+       code:'relation-endpoint-mismatch',
+       end:step.end,
+       reason:'实际端点为 '+actualFrom.symbol+' → '+actualTo.symbol+
+        '。该关系要求 '+datasetSymbol(r!.from)+' → '+datasetSymbol(r!.to)+'。',
+       suggestion:candidates.length
+        ?'按业务含义选择连接实际端点的已发布关系 '+candidates.join('、')+'，或按原关系声明的顺序传入对应节点。'
+        :'按原关系声明的 from/to 顺序传入对应节点，或查找连接实际端点的已发布关系。'
+      });
+     }
+     steps.push({kind:'connect',relation:r!,from:a!,to:b!});
+    }
    }else if(step.name==='cast_as'){
     const [target]=step.args;
     if(step.args.length!==1||target.k!=='ref'||target.path.length!==1)err(step,'cast_as requires a published model type symbol');
