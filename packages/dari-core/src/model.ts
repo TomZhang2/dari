@@ -152,7 +152,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'take':body={count:step.count};break;
                 case 'count_distinct':body={column:step.column};break;
                 case 'take_opt':body={};break;
-                case 'pivot':body=step.options;break;
+                case 'pivot':body=mark(step.options,step.options);break;
                 default:throw Error('Unsupported model operation '+(step as {kind:string}).kind);
             }
             if(body&&typeof body==='object'&&!evidence.has(body))mark(body,step);

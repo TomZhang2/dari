@@ -79,7 +79,7 @@ export function loadWorkspaceConfig(root: string): WorkspaceConfigResult {
       return {root, file, declaration, model: resolvePath(declaration.model), dataFile: resolvePath(declaration.dataFile)};
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw new Error(` 无法读取工作区配置 ${file}（${errorText(cause)}）。请修正该配置。`);
+        throw new Error("无法读取工作区配置，请联系部署管理员。", {cause});
       }
     }
     const parent = dirname(directory);
@@ -135,8 +135,7 @@ export function resolveSettings(root: string, config: PluginConfig | undefined):
   if (missing.length > 0) {
     throw new Error(
       ` 当前部署及工作区未配置必要声明: ${missing.join(', ')}。`
-      + '请由用户在部署 profile 配置，或在 '+workspace.file+' 声明 { "domain":"<知识服务领域名>","model":"<相对 dari.json 的 .wasm 路径>"}，'
-      + '请用户指定模型，不要搜索历史目录或猜选模型。',
+      + '请联系部署管理员。',
     );
   }
   return settings;

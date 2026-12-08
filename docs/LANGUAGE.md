@@ -103,6 +103,8 @@ $.field 是组件中的受限字段投影语法。检查器记录输入 Schema �
 
 ## 空值默认值与标量引用
 
+`&&` 和 `||` 接受 `Bool` 和 `Option(Bool)`。两个操作数均为 `Bool` 时结果为 `Bool`，任一操作数可空时结果为 `Option(Bool)`。按 SQL 三值逻辑，`False && unknown` 为 `False`，`True || unknown` 为 `True`。`filter` 和 `if` 要求 `Bool`，可用 `unwrap_or!` 显式处理未知结果。
+
 `unwrap_or!(value, default_expr)` 接收 Option(T) 和同一业务类型的 T，结果为 T。后置宏 `value.unwrap_or!(default_expr)` 展开为相同的前置形式；只有值为空时才求值默认表达式。普通计算和 query_local! 均支持，query_local! 中 lower 为 SQL COALESCE。query_remote! 的行级维度条件支持显式默认值：`filter((a.tenant_id == selected_tenant).unwrap_or!(False))`。可空参数为 None 时比较结果为空，由 False 默认值排除该行；True 默认值则接受未知条件。None 不会取消筛选。参数保留业务类型与内部 codec，模型负责检查；聚合度量阈值仍要求非空参数。
 
 ```text

@@ -207,6 +207,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const node=modelLocations.get(value);if(!node)return;
   const span=sourceOffsets.toBytes(node.sourceStart??node.at,node.end??node.at);
   const fields=node.k==='object'?Object.fromEntries(node.fields.map((f:Node)=>[f.name,sourceOffsets.toBytes(f.at,f.keyEnd??f.at+f.name.length)]).filter((entry:any)=>entry[1])):undefined;
+  if(node.k==='object'&&value===node.modelPivotOptions){
+   for(const field of node.fields){
+    const span=sourceOffsets.toBytes(field.value.sourceStart??field.value.at,field.value.end??field.value.at);
+    if(span)fields![field.name]=span;
+   }
+  }
   return {span,fields};
  }
  function modelFailure(error:unknown,intent:IntentType,query:Node,focus?:{start:number;end:number}):Fault{
@@ -235,6 +241,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(node)for(const member of Object.values(node.dataset.members))names.set(node.id+'_'+member.id,alias+'.'+member.symbol);
   }
   const message=modelErrorText((error as Error).message).replace(/\b(?:__node_\d+|node_\d+|r\d+)(?:_[A-Za-z0-9_]+)?\b/g,name=>names.get(name)??name);
+  if(/\$\.pivot_rank: unknown field/.test(message))return new Fault(message,query.at,{
+   stage:'model',code:'model-protocol',reason:'模型内部的查询结果格式与解码契约不一致',
+   suggestion:'将此诊断交给模型维护者，保持当前查询的业务口径'
+  });
   const located=(expr:QueryExprType)=>{
    const node=modelLocations.get(expr);if(!node||!focus)return false;
    return (node.sourceStart??node.at)<=focus.start&&(node.end??node.at)>=focus.end;
@@ -377,15 +387,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    reason:'同一根节点身份可能对应多条关联记录，投影结果的每行粒度会变化。',
    suggestion:'只按对端条件筛选时用 exists(Relation, from_node, to_node, peer_predicate)。若每行应代表一对关联身份，可尝试分别按两侧身份分组，并通过模型检查确认投影有效。'
   });
-  if(/correlated EXISTS/.test(message))return new Fault(message,query.at,{stage:'model',code:'relation-grain',reason:'关联可能使聚合来源的同一行被重复计入',suggestion:'如果关联只用于筛选根节点，使用 exists(Relation, from_node, to_node, peer_predicate)，再投影根节点的度量'});
+  if(message.startsWith('graph measure source may be multiplied by a joined relation'))return new Fault(message,focus?.start??query.at,{stage:'model',code:'relation-grain',reason:'关联可能使聚合来源的同一行被重复计入',suggestion:'如果关联只用于筛选根节点，使用 exists(Relation, from_node, to_node, peer_predicate)，再投影根节点的度量'});
   if(/^union_all branch .*requires cast_as/.test(message))return new Fault(message,focus?.start??query.at,{
    stage:'model',code:'union-alignment',suggestion:'设备列使用同一个 cast_as 目标后再投影。cast_as 后只能引用目标公开成员。若要合并关联实体，使用 connect 后直接投影同一目标数据集的相同成员，并对齐列名和顺序。'
   });
   if(/^union_all branch .*Schema mismatch/.test(message))return new Fault(message,focus?.start??query.at,{
    stage:'model',code:'union-schema',suggestion:'按诊断对齐各分支的投影列名、顺序和业务类型'
   });
-  if(/direct member reference/.test(message))for(const step of intent.steps)if(step.kind==='project'&&step.value.kind==='record')for(const expr of Object.values(step.value.fields))if(expr.kind!=='member')return new Fault(message,modelLocations.get(expr)?.at??query.at,{stage:'model',code:'model-projection',reason:'模型仅证明已发布成员及明确支持的时间转换、not_none 投影',suggestion:'在 query_remote! 内使用已发布的维度、度量和支持的表达式。仅影响展示的转换放到图表字段映射'});
-  return new Fault(message,query.at,{stage:'model',code:'model-capability',reason:'模型未能证明该查询满足已发布的领域能力',suggestion:'根据模型拒绝原因及 模型集成发布的符号与类型契约 契约修正；不要删除筛选、关系或业务类型以绕过校验'});
+  return new Fault(message,focus?.start??query.at,{stage:'model',code:'model-capability'});
  }
  function finding(error:unknown){if(error instanceof DiagnosticFailure){for(const d of error.diagnostics)diagnostics.report(d);return;}if(error instanceof UpstreamTypeUnavailable)return;if(!(error instanceof Fault))throw error;diagnostics.report(faultDiagnostic(error,'type',asset));}
  function calculation(n:Node,t:Type,operation:string){const policy=present(t).codec?.operations;if(policy&&!policy.includes(operation))err(n,show(t)+' does not allow '+operation+'; allowed calculations: '+policy.join(', '),{code:'business-operation',reason:'业务类型只允许其契约发布的计算，物理数值表示相同不代表算子可互换',suggestion:'使用该类型允许的计算；若是不同指标的并列展示，保留各自类型并使用宽表多序列，不剥离类型来绕过限制'});}
@@ -438,7 +447,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(n.k==='unary'){const t=infer(n.value,env,aggregate,groupKeys);if(!numeric(t))err(n,'Unary minus requires numeric type');calculation(n,t,'Negate');return t;}
   if(n.k==='binary'){
    const [a,b]=settle([n.left,n.right],(v:Node)=>infer(v,env,aggregate,groupKeys)),nullable=a.kind==='option'||b.kind==='option';const x=present(a),y=present(b);
-   if(['&&','||'].includes(n.op)){bool(n.left,a);bool(n.right,b);return scalar('Bool');}
+   if(['&&','||'].includes(n.op)){
+    settle([[n.left,a],[n.right,b]] as [Node,Type][],([operand,type])=>{
+     if(!same(present(type),scalar('Bool')))
+      err(operand,n.op+' requires Bool or Option(Bool); got '+show(type),{code:'boolean-operand'});
+    });
+    return nullable?optional(scalar('Bool')):scalar('Bool');
+   }
    if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!same(x,y)&&!(['Int','Float'].includes(x.name??'')&&['Int','Float'].includes(y.name??'')))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'两侧没有兼容的业务类型，不能只根据存储都是数字或字符串来比较',suggestion:comparisonSuggestion(a,b)});const t=scalar('Bool');return nullable?optional(t):t;}
    if(semantic(a)==='EpochMillis'||semantic(b)==='EpochMillis'){
     const left=semantic(a)==='EpochMillis',right=semantic(b)==='EpochMillis';
@@ -848,7 +863,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(value.args.length!==1)err(value,'not_none requires one Option(T) expression');
     const inner=expression(value.args[0]);
     const presence=modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);
-    if(inner.kind!=='member'||inner.member.type.kind!=='option'&&!(inner.member.kind==='dimension'&&presence.get(inner.node)))err(value,'not_none requires an optional direct model member',{code:'not-none-member',reason:'字段必须自身可空，或因可选 Relation 成为可空字段',suggestion:'非空字段直接投影；可选关联字段可在 project 最外层使用 not_none 排除缺失行'});
+    if(inner.kind!=='member')return err(value.args[0],'Remote not_none requires a direct model member',{code:'not-none-member'});
+    if(inner.member.type.kind!=='option'&&!(inner.member.kind==='dimension'&&presence.get(inner.node)))
+     err(value.args[0],'not_none requires Option(T); '+inner.member.symbol+' is already nonnullable ('+show(inner.member.type)+')',{
+      code:'not-none-member',suggestion:'直接投影该成员'
+     });
     return {kind:'call',name:'not_none',args:[inner]};
    }
    if(value.k==='binary'&&value.op==='in'){
@@ -985,10 +1004,25 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const fields=new Map<string,Node>(options.fields.map((field:Node)=>[field.name,field.value]));
     const rank=fields.get('rank_columns');
     const size=rank?6:5;
-    if(fields.size!==size||options.fields.length!==size)err(options,'pivot requires index, columns, values, max_rows and max_columns, with optional rank_columns');
+    const required=['index','columns','values','max_rows','max_columns'];
+    const missing=required.filter(key=>!fields.has(key));
+    const unexpected=[...fields.keys()].filter(key=>!required.includes(key)&&key!=='rank_columns');
+    if(missing.length||unexpected.length||fields.size!==size||options.fields.length!==size){
+     const duplicates=options.fields.map((field:Node)=>field.name).filter((key:string,i:number,names:string[])=>names.indexOf(key)!==i);
+     const details=[
+      missing.length?'missing '+missing.join(', '):'',
+      unexpected.length?'unknown '+unexpected.join(', '):'',
+      duplicates.length?'duplicate '+[...new Set(duplicates)].join(', '):''
+     ].filter(Boolean);
+     err(options,'Invalid pivot options ('+details.join('; ')+')',{
+      suggestion:'index、columns 和 values 均使用 $.字段 选择当前输入的投影列，max_rows 和 max_columns 均使用静态整数'
+     });
+    }
     const axis=(key:string)=>{
      const field=fields.get(key);
-     if(field?.k!=='projection'||field.path.length!==1||field.path[0].endsWith('?'))return err(field??options,'pivot '+key+' requires a direct projected field selector');
+     if(field?.k!=='projection'||field.path.length!==1||field.path[0].endsWith('?')){
+      return err(field??options,'pivot '+key+' requires a direct projected field selector of the form $.field');
+     }
      return field.path[0];
     };
     const budget=(key:string)=>{
@@ -1007,8 +1041,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       err(rank,'Use rank_columns: [desc(sum($.'+values+')), asc($.'+columns+')] or rank_columns: [desc(window_measure($.'+values+')), asc($.'+columns+')] to select the top max_columns keys across the full window');
      }
     }
-    steps.push({kind:'pivot',options:{index,columns,values,max_rows:budget('max_rows'),max_columns:budget('max_columns'),
-     ...(rank?{rank_columns:rank.items[0].args[0].name==='window_measure'?'WindowMeasureDescKeyAsc' as const:'SumDescKeyAsc' as const}:{})}});
+    const pivotOptions={index,columns,values,max_rows:budget('max_rows'),max_columns:budget('max_columns'),
+     ...(rank?{rank_columns:rank.items[0].args[0].name==='window_measure'?'WindowMeasureDescKeyAsc' as const:'SumDescKeyAsc' as const}:{})};
+    options.modelPivotOptions=pivotOptions;
+    modelLocations.set(pivotOptions,options);
+    steps.push({kind:'pivot',options:pivotOptions});
    }else if(step.name==='take_opt'){
     if(step.args.length)err(step,'take_opt accepts no arguments');
     steps.push({kind:'take_opt'});
@@ -1096,18 +1133,44 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(labelFields.length){
    const labels=configObject(labelFields[0].value);
    if(labels.k!=='object')err(labels,'value_labels requires field names mapped to lookup entries');
-   const checked:Record<string,{entries:Node;fallback?:Node}>=Object.create(null);
+   const checked:Record<string,{entries:Node;fallback?:Node;labelColumns?:string[]}>=Object.create(null);
    for(const field of labels.fields){
     if(Object.hasOwn(checked,field.name))err(field,'Duplicate value_labels field '+field.name);
     const expression=field.value;
     const fallback=expression.k==='call'&&expression.name==='unwrap_or'?expression.args[1]:undefined;
     const lookup=fallback?expression.args[0]:expression;
-    if(lookup.k!=='call'||lookup.name!=='lookup'||lookup.args.length!==2||
+    if(lookup.k!=='call'||lookup.name!=='lookup'||![2,3].includes(lookup.args.length)||
        lookup.args[0].k!=='projection'||constant(lookup.args[0],fields)!==field.name)
      err(expression,'Use $.'+field.name+'.lookup!(labels) for this display field');
     if(fallback&&(expression.args.length!==2||typeof constant(fallback)!=='string'))
      err(expression,'Display label fallback requires static String');
-    const entries=configObject(lookup.args[1]);
+    const input=lookup.args[1];
+    const table=input.k==='ref'&&input.path.length===1?p.bindings.get(input.path[0]):undefined;
+    if(table?.type.kind==='table'){
+     const maxRows=table.result?.maxRows;
+     if(maxRows===undefined||maxRows>MAX_PRESENTATION_ROWS)
+      err(input,'Display label table '+input.path[0]+' requires a proven bound <= '+MAX_PRESENTATION_ROWS+
+       (maxRows===undefined?', but has no proven bound':', but has a bound of '+maxRows),{code:'presentation-bound'});
+     const columns=table.type.inner?.fields;
+     const selection=lookup.args[2];
+     const labelColumns:unknown=selection?constant(selection):['label'];
+     if(!Array.isArray(labelColumns)||!labelColumns.length||labelColumns.some(column=>typeof column!=='string'))
+      return err(selection??input,'Display label columns require a nonempty list of column names');
+     settle(labelColumns.map((column,index)=>({column,index})),({column,index})=>{
+      const location=selection?.items?.[index]??selection??input;
+      const actual=Object.hasOwn(columns??{},column)?columns![column]:undefined;
+      if(!actual)return err(location,'Display label table '+input.path[0]+' has no column '+column);
+      if(!same(actual,scalar('String')))err(location,'Display label column '+column+' requires nonnullable String; got '+show(actual));
+     });
+     const expected=present(fields[field.name]);
+     if(!columns?.value)return err(input,'Display label table '+input.path[0]+' is missing key column value for '+field.name);
+     if(!same(columns.value,expected))
+      err(input,'Display label table '+input.path[0]+' key column value for '+field.name+' requires '+show(expected)+'; got '+show(columns.value));
+     checked[field.name]={entries:input,fallback,labelColumns};
+     continue;
+    }
+    if(lookup.args.length!==2)err(lookup,'Display label columns require a data table');
+    const entries=configObject(input);
     const type=infer({
      ...lookup,args:[{k:'ref',path:[field.name],at:field.at},entries]
     },fields);
@@ -1380,10 +1443,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(pivot?.kind==='pivot'){
     const wanted=pivot.options,actual=shape.pivot;
     if(!actual||Object.entries(wanted).some(([key,value])=>actual[key as keyof typeof actual]!==value)||(actual.rank_columns??undefined)!==wanted.rank_columns||shape.maxRows!==wanted.max_rows)err(d,'Model result does not match the authored pivot contract');
-    for(const axis of [wanted.index,wanted.columns]){
-     const t=shape.element.fields?.[axis];
-     if(!t||t.kind==='option')err(d,'pivot axes require nonnullable projected fields');
-    }
+    const axisOptions=d.value.steps.at(-1)?.args?.[0]?.fields as Node[]|undefined;
+    settle(['index','columns'] as const,axis=>{
+     const name=wanted[axis],actual=shape.element.fields?.[name];
+     const location=axisOptions?.find(field=>field.name===axis)?.value??d;
+     if(!actual)return err(location,'pivot '+axis+' references missing projected column '+name);
+     if(actual.kind==='option')err(location,'pivot '+axis+' column '+name+' requires a nonnullable type; got '+show(actual));
+    });
     const key=expectedFields.find(([name])=>name===wanted.columns)?.[1];
     const domain=shape.element.fields?.[wanted.columns]?.codec?.variants?.length;
     function filterBound(expr:QueryExprType):number|undefined{

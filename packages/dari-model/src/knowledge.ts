@@ -57,18 +57,12 @@ export function createKnowledge({ ctx, log, config }: {
   const executorFor = (settings: Settings): ExecutorEntry => {
     const dataFile = settings.dataFile;
     if (typeof dataFile !== 'string' || dataFile.length === 0) {
-      throw new Error(
-        ` ${settings.workspaceFile} 没有声明 dataFile，pipeline 中的 query 无处可查。`
-        + '需要 {"dataFile":"<相对 dari.json 的 .sqlite 路径>"}；'
-        + '领域知识可通过 dari_kg_discover、dari_kg_routes 和 dari_kg_info 获取。',
-      );
+      throw new Error('当前工作区没有可用的查询数据源，请联系部署管理员。');
     }
     const existing = executors.get(dataFile);
     if (existing !== undefined) return existing;
     if (!existsSync(dataFile)) {
-      throw new Error(
-        ` ${settings.workspaceFile} 声明的 dataFile 不存在：${dataFile}`,
-      );
+      throw new Error('当前工作区的查询数据源不可用，请联系部署管理员。');
     }
     const manifest = readDataManifest(dataFile);
     const entry: ExecutorEntry = { executor: createExecutor(settings, log), manifest };

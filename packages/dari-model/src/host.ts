@@ -49,7 +49,8 @@ export interface SkillsService {
 }
 
 export interface SystemPromptService {
-  section(options: { name: string; order: number; text: string; interpolate?: boolean }): void;
+  section(options: { name: string; order: number; text: string; interpolate?: boolean; complete?: boolean }): void;
+  suppressRuntimeContext?(): void;
   getSectionOrder(name: string): number;
 }
 

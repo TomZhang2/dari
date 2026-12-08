@@ -34,6 +34,18 @@ const source=`data hourly=query_remote! {
 report overview=tree! {Report(title="Overview") [Table(data=hourly)]};
 answer tree! {Answer [UseReport(ref=overview),LineChart(data=hourly)]};`;
 const unbounded=source.replace(/ let selected=.*;\n/, '').replace('grouped=selected','grouped=a');
+assert.throws(()=>check(source.replace('index:$.hour','index:grouped.hour'),model,{host:dariHost}),/pivot index requires a direct projected field selector of the form \$\.field/);
+assert.throws(()=>check(source.replace('index:$.hour','x:$.hour'),model,{host:dariHost}),/missing index.*unknown x/);
+const nullableAxis:ModelPort={
+ ...model,
+ datasets:{Sample:{...model.datasets.Sample,members:{...model.datasets.Sample.members,
+  device:{...model.datasets.Sample.members.device,type:{kind:'option',inner:key}}}}},
+ check_type(intent,encoded){
+  const shape=model.check_type(intent,encoded);
+  return {...shape,element:{kind:'schema',fields:{...fields,device:{kind:'option',inner:key}}}};
+ }
+};
+assert.throws(()=>check(source,nullableAxis,{host:dariHost}),/pivot columns column device requires a nonnullable type; got Option\(String\)/);
 assert.throws(()=>check(unbounded,model,{host:dariHost}),/requires a proven column bound/);
 const thirteen=source.replace('a.device == "d11"', 'a.device == "d11" || a.device == "d12"');
 assert.throws(()=>check(thirteen,model,{host:dariHost}),/column bound 13 exceeds max_columns/);

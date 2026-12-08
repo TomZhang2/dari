@@ -232,7 +232,14 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   }
   return plainValue(n);
  }
- function plainValue(n:Node):any {if(n.k==='array')return n.items.map(value);if(n.k==="unary"){const v=value(n.value);return v===null?null:-v;}if(n.k==="binary"){const a=operand(n.left),b=operand(n.right);if(a===null||b===null)return null;switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;case "&&":return a&&b;case "||":return a||b;}}if(n.k==="call"&&n.name==="unwrap_or"){const v=value(n.args[0]);return v?.tag==='Some'?v.value:v?.tag==='None'||v===null?value(n.args[1]):v;}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));let v=scope?scope[n.path[0]]:binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(n.fields.map((f:Node)=>[f.name,value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return value(n.args[0]).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
+ function plainValue(n:Node):any {if(n.k==='array')return n.items.map(value);if(n.k==="unary"){const v=value(n.value);return v===null?null:-v;}if(n.k==="binary"){
+  const a=operand(n.left),b=operand(n.right);
+  if(n.op==='&&'||n.op==='||'){
+   const decisive=n.op==='||';
+   if(a===decisive||b===decisive)return decisive;
+   return a===null||b===null?null:!decisive;
+  }
+  if(a===null||b===null)return null;switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==="call"&&n.name==="unwrap_or"){const v=value(n.args[0]);return v?.tag==='Some'?v.value:v?.tag==='None'||v===null?value(n.args[1]):v;}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));let v=scope?scope[n.path[0]]:binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(n.fields.map((f:Node)=>[f.name,value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return value(n.args[0]).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
  function sql(name:string,args:any[]):string {
   const b=p.bindings.get(name)!;
   if(b.kind==='literal_table'){
@@ -434,12 +441,17 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   const sort=n.checkedSortHeader;
   if(n.checkedValueLabels){
    spec.value_labels=Object.fromEntries(Object.entries(n.checkedValueLabels).map(([key,config])=>{
-    const {entries,fallback}=config as {entries:Node;fallback?:Node};
-    return [key,{fallback:fallback?value(fallback):undefined,entries:entries.items.map((entry:Node)=>{
-     const input=value(entry.fields.find((field:Node)=>field.name==='value').value);
-     const label=value(entry.fields.find((field:Node)=>field.name==='label').value);
-     return [input && typeof input==='object' && typeof input.tag==='string'?display(input):input,label];
-    })}];
+    const {entries,fallback,labelColumns}=config as {entries:Node;fallback?:Node;labelColumns?:string[]};
+    const rows=labelColumns?binding(entries.path[0]):entries.items.map((entry:Node)=>Object.fromEntries(
+     entry.fields.map((field:Node)=>[field.name,value(field.value)])));
+    const labels=new Map<unknown,string>();
+    for(const row of rows){
+     const input=row.value;
+     const labelKey=input&&typeof input==='object'&&typeof input.tag==='string'?display(input):input;
+     if(labels.has(labelKey))throw Error('Duplicate display label key for '+key);
+     labels.set(labelKey,labelColumns?labelColumns.map(column=>row[column]).join(' / '):row.label);
+    }
+    return [key,{fallback:fallback?value(fallback):undefined,entries:[...labels]}];
    }));
   }
   if(sort)spec.labels={...spec.labels,[sort.column]:(spec.labels?.[sort.column]??sort.column)+(sort.direction==='asc'?' ↑':' ↓')};

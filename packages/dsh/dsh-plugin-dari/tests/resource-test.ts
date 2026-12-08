@@ -18,7 +18,7 @@ try {
  await assert.rejects(call('dari_vocab',{query:' '}),/需要一个问题/);
  const index=await call('dari_read',{path:'dari://help/'});
  const paths=index.lines.map((line:any)=>line.text);
- for(const path of ['dari://help/workflow.md','dari://help/dari.md','dari://help/rules.md','dari://help/dari-figures.md'])assert(paths.includes(path));
+ for(const path of ['dari://help/workflow.md','dari://help/dari.md','dari://help/rules.md','dari://help/dari-figures.md','dari://help/dari-remote.md','dari://help/dari-local.md','dari://help/dari-null-bounds.md'])assert(paths.includes(path));
  for(const path of paths){const manual=await call('dari_read',{path});assert(manual.lines.length);}
  for(const path of ['analysis.dari',join(root,'analysis.dari'),'.work/a.dari','dari://help/../x','oks://knowledge'])await assert.rejects(call('dari_read',{path}),/built-in manuals/);
  mkdirSync(join(root,'reports'));

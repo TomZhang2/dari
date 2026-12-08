@@ -25,3 +25,39 @@ try{
  assert.throws(()=>check('data x={n:42};answer tree! {Answer [UseValue(ref=x)]};'),/logical scalar reference/);
  console.log('unwrap_or!: prefix/postfix, lazy scalar and SQL fallback, nominal types, strict UseValue refs passed');
 }finally{db.close();}
+
+const logicSource = `
+data request: Schema({a: Option(Bool), b: Bool}) = input();
+data both = request.a && request.b;
+data either = request.b || request.a;
+data certain = True && False;
+data source_rows = table([{a: request.a, b: request.b}]);
+data combined = query_local! {
+    let rows = from(source_rows);
+    rows |> project({both: rows.a && rows.b, either: rows.b || rows.a})
+};
+data kept = query_local! {
+    let rows = from(combined);
+    rows |> filter(unwrap_or!(rows.both, True))
+};
+answer tree! { Answer [UseValue(ref = both), UseValue(ref = either), Table(data = combined), Table(data = kept)] };
+`;
+const logic = check(logicSource);
+assert.equal(show(logic.bindings.get('both')!.type),'Option(Bool)');
+assert.equal(show(logic.bindings.get('certain')!.type),'Bool');
+const logicDb = new DatabaseSync(':memory:');
+try {
+ for (const a of [null, true, false]) {
+  for (const b of [true, false]) {
+   const result = resolve(logic, sqlite(logicDb), {request:{a,b}});
+   const both = b ? a : false;
+   const either = b ? true : a;
+   assert.equal(result.values.both,both);
+   assert.equal(result.values.either,either);
+   assert.deepEqual(result.values.combined,[{both,either}]);
+   assert.deepEqual(result.values.kept,both===false?[]:[{both,either}]);
+  }
+ }
+} finally {logicDb.close();}
+assert.throws(()=>check(logicSource.replace('unwrap_or!(rows.both, True)','rows.both')),/Predicate requires Bool; got Option\(Bool\)/);
+assert.throws(()=>check(logicSource.replace('Table(data = combined), Table(data = kept)','if both ["matched"] else []')),/Predicate requires Bool; got Option\(Bool\)/);

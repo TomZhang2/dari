@@ -1,6 +1,6 @@
 # .dari 图表组件
 
-组件声明、字段投影和引用语法见 oks://help/dari.md。本分册列出各组件的数据映射与配置。
+组件声明、字段投影和引用语法见 dari://help/dari.md。本分册列出各组件的数据映射与配置。
 
 | 组件 | 主要映射 |
 | --- | --- |
@@ -33,6 +33,12 @@
 四种柱条图的 value_min 可设置轴基线，例如 99.0；条/柱上的标注仍是原始数值。图表和 Table 接受空结果并显示“无数据”，Table 保留表头。表格 labels 例如 {label:"类别",value:"数值"}，columns 决定列顺序，例如 [$.label,$.value]，也接受字符串列名。SVG 内嵌最终图表输入的 CSV 和 spec，报告保留这些信息。
 
 表格单元格、分类轴、饼图扇区和系列图例可以使用 `spec.value_labels`。例如 `value_labels: {cls: $.cls.lookup!(class_labels).unwrap_or!("其他")}`。分类和系列按原始值对齐，同名标签可以同时显示。
+
+## 趋势图按窗口排名选线
+
+用 `pivot` 按窗口度量选线时，可写 `rank_columns: [desc(window_measure($.rate)), asc($.key)]`。将 `rate` 和 `key` 换成投影的度量和序列键，`max_columns` 指定保留的序列数。数据库按完整窗口计算同一度量的排名，并返回入选序列各时间桶的值。
+
+接口趋势使用接口 ID 作为 `pivot` 的序列键和排名并列键。图例可以从同口径的有界接口表读取。该表将接口 ID 投影为非空的 `value`，并投影非空文本列 `device` 和 `iface`。在图表中配置 `value_labels: {port: $.port.lookup!(picked, ["device", "iface"])}`，图例便会显示「设备 / 接口」。省略列名数组时读取 `label` 列。每个键只可出现一次，未匹配的序列默认显示原值。
 
 ## 柱条图：数据形态与可加和性
 
@@ -141,4 +147,33 @@ LineChart / AreaChart 从字段类型推导横轴：三种时刻类型为连续�
 
 `date_of(instant, zone)` 计算 LocalDate；单参数 `date_of(zoned)` 要求 DateTimeTz，使用其自带地区。date_of 与日期区间运算用于前序 data/do；行级日历聚合在 query_local! / query_remote! 使用 calendar_bucket。地区分桶键保持 DateTimeUtc，表格或图表通过 formats 显示对应地区的日期；无需把分组键降成 String。地区日可能为 23 / 25 小时，不能用固定 86400000 毫秒代替日历日期推进。
 
-用 `pivot` 按窗口度量选线时，可写 `rank_columns: [desc(window_measure($.rate)), asc($.key)]`。将 `rate` 和 `key` 换成投影的度量和序列键，`max_columns` 指定保留的序列数。数据库按完整窗口计算同一度量的排名，并返回入选序列各时间桶的值。
+## 分类标签示例
+
+远端按封闭枚举分类统计，并按数量降序展示完整分组。枚举能证明结果符合展示上界时，可省略 `take`。需要取前 N 且数量可能并列时，追加模型发布的稳定排序键。饼图直接使用查询结果。分类标签在图表的 `spec.value_labels` 中映射。
+
+```dari
+data class_rows = query_remote! {
+    let a = from(demo::Items);
+    let output = project({cls:a.category,total:a.count});
+    output |> order_by(desc(output.total))
+};
+
+data class_labels = [
+    {value: demo::Category::A, label: "甲类"},
+    {value: demo::Category::B, label: "乙类"}
+];
+
+answer tree! {
+    Answer [
+        PieChart(data = class_rows, spec = {
+            x: $.cls,
+            value: $.total,
+            value_labels: {cls: $.cls.lookup!(class_labels).unwrap_or!("未标注分类")}
+        })
+    ]
+};
+```
+
+同一配置也适用于表格单元格、分类轴和系列图例，原值保留其身份与排序。键使用输入字段的业务类型并保持唯一，展示标签为静态文本。未命中时可用 `unwrap_or!` 给出文本兜底，也可沿用原值的显示。
+
+Table 的列配置写 spec = {columns:[$.label,$.n]}，也接受字符串列名列表 ["label","n"]；裸标识 [label,n] 表示静态绑定引用。spec 的结构、字段选择和格式枚举在检查期确定；formats 中 time_zone 可引用已准备的非空 TimeZone，如 ctx.tz。字段必须存在于 data 的行 Schema。
