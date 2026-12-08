@@ -93,3 +93,9 @@ DSH 为每个模型实例顺序处理校验和计划生成。提交按工作区�
 Dari 将 `cast_as(模型类型)` 编入远端意图。步骤的 `kind` 为 `cast_as`，`body.target` 为已发布的目标类型符号。模型检查源行是否保有身份、是否授权转换以及字段映射是否有效，返回转换后的结果 Schema、执行计划和覆盖转换步骤的证明回执。转换后的查询分支可参与远端 `union_all`，由模型校验各分支的输出 Schema。
 
 实际使用需要模型实现该步骤。IC 模型的首批转换支持在设备源上筛选后转换到 `ic::DeviceBase`。结果包含公共列、设备身份和域判别列。
+
+### AbstractDatasetUnion
+
+模型可在构建信息 `ontology.abstract_dataset_unions` 中发布知识条目。每条声明包含知识 ID `id`、发现词汇 `names` 和成员数据集的内部 ID `datasets`。
+
+`dari_kg_discover` 命中该概念时返回完整成员范围，并在成员中查找请求的属性。`dari_kg_info` 接受集合的知识 ID。取数时用各成员的 Dataset 符号构造查询，需要组合结果时显式使用 `union_all`。路由按选定的具体成员计算。

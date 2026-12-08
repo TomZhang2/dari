@@ -66,6 +66,12 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
           }
           return point;
         });
+        for(const item of data.items){
+          if(item.kind!=='AbstractDatasetUnion')continue;
+          const ids:string[]=item.facts.datasets;
+          const sources=await infoContracts(ids.map(id=>({id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))})),exec) as Record<string,{dataset?:string}>;
+          item.facts.datasetSymbols=ids.map(id=>sources[id]?.dataset??id);
+        }
         const origins = [...new Set<string>(data.items.flatMap(item => item.facts.origin ?? []))];
         const originPoints = origins.flatMap(id => {
           const [root, dataset, kind, member] = id.split('/').map(decodeURIComponent);
@@ -131,6 +137,9 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
             ...(section==='dimensions'?{dimension:id}:{measure:id})});
         }
       }
+      for(const query of data.queries)for(const union of query.abstractDatasetUnions)for(const id of union.datasets){
+        points.set(id,{id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))});
+      }
       const contracts=infoContracts&&points.size?await infoContracts([...points.values()],exec):{};
       return {ok:true,model:entry.modelHash,data,contracts,clocks};
     }
@@ -139,12 +148,12 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       if(typeof from!=='string'||typeof to!=='string'||(via!==undefined&&(!Array.isArray(via)||via.some(id=>typeof id!=='string'))))
         throw new Error('routes requires from and to Dataset IDs and an optional ordered via array');
       const ids=[...new Set([from,to,...(via??[])])];
-      const publicIds=ids.filter(id=>id.includes('::'));
+      const publicIds=ids.filter(id=>id.includes('::')&&!index.knowledge.abstractDatasetUnions?.has(id));
       const resolved=infoContracts&&publicIds.length
         ?await infoContracts(publicIds.map(id=>({id,kind:'Symbol',symbol:id})),exec) as Record<string,{knowledgeId?:string}>
         :{};
       const endpoint=(id:string)=>{
-        if(!id.includes('::'))return id;
+        if(index.knowledge.abstractDatasetUnions?.has(id)||!id.includes('::'))return id;
         const root=resolved[id]?.knowledgeId;
         if(!root||!/^datasets\/[^/]+$/.test(root))throw new Error('Unknown published Dataset: '+id);
         return root;
@@ -171,7 +180,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
   const fixed: ToolDefinition[] = [
     {
       name: 'dari_kg_discover',
-      description: 'Find Dataset, Dimension, Measure and Value Type using fuzzy entity, member and named value terms. Use only verbatim ASCII English vocabulary returned by dari_vocab. Include at least one member or value term. Values find members via their owning type. Copy the returned public IDs verbatim into dari_kg_info.',
+      description: 'Find Dataset, Dimension, Measure and Value Type using fuzzy entity, member and named value terms. Use only verbatim ASCII English vocabulary returned by dari_vocab. Use a member or value term to find properties. A matching AbstractDatasetUnion also lists its concrete datasets. Values find members via their owning type. Copy the returned public IDs verbatim into dari_kg_info.',
       parameters:{type:'object',properties:{queries:{type:'array',minItems:1,maxItems:12,items:{type:'object',properties:{entity:{type:'string',minLength:1,maxLength:200},member:{type:'array',maxItems:12,items:{type:'string',minLength:1,maxLength:200}},value:{type:'array',maxItems:12,items:{type:'string',minLength:1,maxLength:200}}},required:['entity'],additionalProperties:false}}},required:['queries'],additionalProperties:false},
       output:{schema:OBJECT_OUTPUT,render:renderConcepts},
       async execute(raw,exec){return method('discover',check(raw,['queries']),exec);},

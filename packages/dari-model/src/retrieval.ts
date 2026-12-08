@@ -39,6 +39,7 @@ export interface RetrievalIndex {
 /** 派生检索层需要的两处：设置（domain）与 wasm 宿主。 */
 export interface IndexWorkspace {
   publishedKnowledge?: unknown;
+  abstractDatasetUnions?: unknown;
   presentationItems?: unknown;
   settings: Settings;
   runner: Runner | null;
@@ -51,6 +52,20 @@ export async function buildRetrievalIndex(entry: IndexWorkspace, sha: string, lo
   }
   const result = await collectProgrammedKnowledge(entry.publishedKnowledge);
   const index = derivePublishedKnowledge(result.graph, entry.presentationItems, result.vocabulary);
+  if (entry.abstractDatasetUnions !== undefined) {
+    const declarations = entry.abstractDatasetUnions;
+    if (!Array.isArray(declarations)) throw new Error('Invalid abstract dataset unions');
+    const unions = new Map();
+    for (const union of declarations) {
+      if (!isRecord(union) || typeof union.id !== 'string' || !union.id ||
+          !Array.isArray(union.names) || !union.names.length || union.names.some(name => typeof name !== 'string' || !name.trim()) ||
+          !Array.isArray(union.datasets) || !union.datasets.length ||
+          union.datasets.some(id => typeof id !== 'string' || !Object.hasOwn(index.knowledge.datasets, id)) ||
+          unions.has(union.id)) throw new Error('Invalid abstract dataset union declaration');
+      unions.set(union.id, {id:union.id, names:union.names, datasets:[...new Set(union.datasets)]});
+    }
+    index.knowledge.abstractDatasetUnions = unions;
+  }
   log(`[dari] build-time knowledge ${sha} · ${index.keys.size} facts`);
   return index;
 }
@@ -70,6 +85,7 @@ export function renderWholeVocabulary(index: RetrievalIndex): string {
       if (word.length >= 2 && !shortStopWords.has(word)) words.add(word);
     }
   };
+  for (const union of index.knowledge.abstractDatasetUnions?.values() ?? []) union.names.forEach(add);
   for (const term of index.terms) {
     if (!kinds.has(term.kind)) continue;
     const id = refPath(term.key).at(-1)!;

@@ -72,6 +72,12 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
   for(const item of value.data.items){
     const c=item.dari;
     const heading=item.requestedSymbol??(c?.dataset&&c?.symbol?(c.rowType??c.dataset)+'::'+c.symbol:c?.symbol??c?.typeSymbol??c?.dataset??item.id);
+    if(item.kind==='AbstractDatasetUnion'){
+      sections.push([`## ${heading} · AbstractDatasetUnion`,'',
+        '使用成员数据集构造查询。',
+        ...(item.facts.datasetSymbols??item.facts.datasets).map((id:string)=>'- `'+id+'`')].join('\n'));
+      continue;
+    }
     if(item.kind==='Relation'&&c?.symbol&&c.from&&c.to){
       const cardinality:Record<string,string>={One:'恰好一个',Optional:'至多一个',Many0:'零个或多个',Many1:'至少一个'};
       sections.push([`### ${c.symbol}`,'',...(item.doc?.trim()?[item.doc.trim(),'']:[]),

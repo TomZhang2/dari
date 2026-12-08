@@ -153,3 +153,13 @@ data daily = query_remote! {
 在同一个远端查询里，先投影每个设备的窗口均值为 `rows.cpu`，再写 `rows |> filter(rows.cpu > avg(rows.cpu)) |> order_by(desc(rows.cpu), asc(rows.id)) |> top(100)`。阈值使用同一份投影结果，空值不参与均值计算，阈值为空时没有匹配行。需要总数时可用 `truncate(n)`。
 
 统计 IC 设备厂商时，可分别投影网络、服务器、存储、FC 交换机、PON 设备的厂商字段为同名列，`union_all` 后用 `count_distinct(merged.vendor)` 返回全局去重基数。
+
+需要厂商名称清单时，在各分支先按统一口径筛选有效厂商，再在合并结果上按厂商分组。
+
+```dari
+let grouped = merged |> group_by({vendor: merged.vendor});
+let names = grouped |> project({vendor: grouped.vendor});
+names |> order_by(asc(names.vendor)) |> truncate(100)
+```
+
+结果的 `total_count` 是截断前的去重厂商数。

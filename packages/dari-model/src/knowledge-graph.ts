@@ -3,7 +3,13 @@ import type { KnowledgeNode } from './host.ts';
 
 export interface KnowledgeItem { key: string; names: string[]; doc: string }
 export const graphRoots = ['entities','datasets','dimension_groups','measure_groups','types','relations','tools'] as const;
+export interface AbstractDatasetUnion {
+  id: string;
+  names: string[];
+  datasets: string[];
+}
 export interface SemanticGraph {
+  abstractDatasetUnions?: ReadonlyMap<string, AbstractDatasetUnion>;
   entities?: Record<string, Record<string, unknown>>;
   dimension_groups?: Record<string, Record<string, unknown>>;
   measure_groups?: Record<string, Record<string, unknown>>;

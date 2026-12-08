@@ -62,6 +62,10 @@ export function routePoints(graph:SemanticGraph,args:Record<string,any>){
   if(args.via!==undefined&&(!Array.isArray(args.via)||args.via.some((id:unknown)=>typeof id!=='string')))throw new Error('routes via must be an ordered array of Dataset/Entity root IDs');
   const index=knowledgePoints(graph),maxPaths=20;
   function endpoint(id:string){
+    const union=graph.abstractDatasetUnions?.get(id);
+    if(union)throw new Error(id+' is an AbstractDatasetUnion. Choose a concrete Dataset: '+
+      union.datasets.map(dataset=>'datasets/'+encodePart(dataset)).join(', '));
+
     knowledgeNode(graph,id);const p=index.get(id);
     if(!p||p.id!==p.root||!['Dataset','Entity'].includes(p.kind))throw new Error('routes endpoints must be Dataset/Entity root IDs: '+id);
     if(p.kind==='Dataset')return [id];

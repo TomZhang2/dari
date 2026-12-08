@@ -20,6 +20,7 @@ const INDEX_BY_ARTIFACT = new Map<string, RetrievalIndex>();
  *  runner 在 ensureWorkspace 返回前一定装配好；取用方按这个约定断言非空。 */
 export interface WorkspaceEntry {
   publishedKnowledge?: unknown;
+  abstractDatasetUnions?: unknown;
   presentationItems?: unknown;
   presentationHash?: string;
   root: string;
@@ -90,6 +91,7 @@ export function createKnowledge({ ctx, log, config }: {
     const presentationBytes = existsSync(presentationFile) ? readFileSync(presentationFile) : undefined;
     if (presentationBytes !== undefined && !(metadata !== null && Object.hasOwn(metadata, 'ontology.knowledge'))) throw new Error('External knowledge presentation requires initialization-published knowledge');
     const entry: WorkspaceEntry = {
+      abstractDatasetUnions: metadata?.["ontology.abstract_dataset_unions"],
       ...(metadata !== null && Object.hasOwn(metadata, 'ontology.knowledge') ? { publishedKnowledge: metadata['ontology.knowledge'] } : {}),
       ...(presentationBytes === undefined ? {} : { presentationItems: JSON.parse(presentationBytes.toString('utf8')), presentationHash: createHash('sha256').update(presentationBytes).digest('hex') }),
       root,

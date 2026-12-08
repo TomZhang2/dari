@@ -47,7 +47,10 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   if(!record(args)||Object.keys(args).some(k=>!['entity','member','value'].includes(k)))throw new Error('each query accepts {entity:string,member?:[...],value?:[...]}');
   if(typeof args.entity!=='string'||!args.entity.trim()||args.entity.length>200)throw new Error('query entity requires one nonempty term (at most 200 characters)');
   const entity=[args.entity],props=terms(args.member,'member',true),values=terms(args.value,'value',true);
-  if(!props.length&&!values.length)throw new Error('provide at least one member or value term');
+  const abstractDatasetUnions=[...graph.abstractDatasetUnions?.values()??[]].filter(union=>
+    [union.id,...union.names].some(name=>normalizeLexical(name)===normalizeLexical(args.entity as string))
+  ).map(union=>({...union,datasets:union.datasets.map(id=>'datasets/'+encodePart(id))}));
+  if(!props.length&&!values.length&&!abstractDatasetUnions.length)throw new Error('provide at least one member or value term');
   const index=discoveryIndex(graph),matchedEntities=new Map<string,{q:string;score:number}[]>();
   const unmatched:{entity:string[];member:string[];value:string[]}={entity:[],member:[],value:[]};
   let classificationMatches: {candidate:Candidate; dimension:string; value:Point}[]=[];
@@ -66,12 +69,15 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
           })
           .map(dimension=>({candidate,dimension,value}))));
       for(const {candidate} of classificationMatches)matchedEntities.set(candidate.entity,[{q,score:1}]);
-      if(!classificationMatches.length)unmatched.entity.push(q);
+      if(!classificationMatches.length&&!abstractDatasetUnions.length)unmatched.entity.push(q);
     }
     for(const hit of hits)matchedEntities.set(hit.id,[...(matchedEntities.get(hit.id)??[]),{q,score:hit.score}]);
   }
   const matchedDatasets=new Set(classificationMatches.map(({candidate})=>candidate.entity+'\n'+candidate.dataset));
-  const candidates=index.properties.filter(p=>matchedDatasets.size
+  const unionDatasets=new Set(abstractDatasetUnions.flatMap(union=>union.datasets));
+  const candidates=index.properties.filter(p=>unionDatasets.size
+    ?unionDatasets.has(p.dataset)
+    :matchedDatasets.size
     ?matchedDatasets.has(p.entity+'\n'+p.dataset)
     :matchedEntities.has(p.entity));
   const selected=new Map<Candidate,{props:string[];values:{q:string;id:string;type:string;facts:Record<string,any>}[]}>();
@@ -99,7 +105,7 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
       return {id,type,kind:id.includes('/dimensions/')?'dimension':'measure'};
     })
   })).sort((a,b)=>compare(a.entity+'/'+a.dataset+'/'+a.name,b.entity+'/'+b.dataset+'/'+b.name));
-  return {entities:[...matchedEntities].map(([id,matched])=>({id,matched})),results,unmatched};
+  return {abstractDatasetUnions,entities:[...matchedEntities].map(([id,matched])=>({id,matched})),results,unmatched};
 }
 
 export function discoverConcepts(graph:SemanticGraph,args:Record<string,unknown>){
@@ -152,6 +158,11 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
     }
   }
   const lines:string[]=[];
+  const unions=new Map(value.data.queries.flatMap(query=>query.abstractDatasetUnions.map(union=>[union.id,union] as const)));
+  for(const union of unions.values()){
+    lines.push('## '+union.id+' · AbstractDatasetUnion','',
+      ...union.datasets.map(id=>'- `'+(value.contracts?.[id]?.dataset??id)+'`'),'');
+  }
   for(const [entity,datasets] of [...groups].sort(([a],[b])=>compare(a,b))){
     lines.push('# '+entity,'');
     for(const [dataset,entries] of [...datasets].sort(([a],[b])=>compare(a,b))){
@@ -172,6 +183,6 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
   for(const result of value.data.queries){
     for(const [kind,words] of Object.entries(result.unmatched))if(words.length)lines.push(result.query.entity+' · '+kind+' 无命中: '+words.join(', '));
   }
-  if(!groups.size)lines.push('未找到符合条件的属性映射。');
+  if(!groups.size&&!unions.size)lines.push('未找到符合条件的属性映射。');
   return [{type:'text' as const,text:lines.join('\n').trim()}];
 }

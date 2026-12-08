@@ -63,6 +63,13 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
   if(Object.keys(args).some(k=>k!=='ids')||!Array.isArray(args.ids)||!args.ids.length||args.ids.length>64||args.ids.some((id:any)=>typeof id!=='string'))throw new Error('info accepts ids: 1..64 exact knowledge point IDs');
   const items:any[]=[],errors:any[]=[];
   for(const id of [...new Set<string>(args.ids)]){
+    const union=graph.abstractDatasetUnions?.get(id);
+    if(union){
+      items.push({id,kind:'AbstractDatasetUnion',names:union.names,facts:{
+        datasets:union.datasets.map(dataset=>'datasets/'+encodePart(dataset))
+      }});
+      continue;
+    }
     try{
       const p=getPoint(graph,id);
       const {path}=knowledgeNode(graph,id);const query:Fact={};
