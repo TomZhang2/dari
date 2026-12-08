@@ -67,6 +67,8 @@ data devices = query_remote! {
 
 覆盖整个 IC 设备范围时，还应加入 `ic::NETWORK_DEVICE`、`ic::FC_SWITCH`、`ic::PON_OLT`、`ic::PON_ONU` 和 `ic::COLLABORATION_DEVICE`。按身份统计时，合并后可直接用 `count_distinct(merged.device_id)`。
 
+跨域统计当前离线设备总数时，各分支先按源数据集发布的 `DeviceStatus::Offline` 筛选，再 `cast_as(ic::DeviceBase)`。在同一个 `query_remote!` 中合并分支，末尾写 `merged |> group_by({}) |> project({total: device_count()})`。空分组键表示全局聚合，输出固定一行。
+
 `ic::DeviceBase` 是转换目标的 Dataset 类型。查询结果的行 Schema 由 `project` 决定。转换提供的默认投影中， `_kind` 是非空的 `ic::DeviceKind` 封闭枚举。类型定义列出 Network、Server、Storage、Pon 和 Collaboration。FC 交换机归入 Storage。按 `_kind` 单键分组后直接投影分类与 `device_count()`，模型证明最多五行。结果只包含实际命中的分类。 转换后的绑定可用于显式投影，例如 `let base = rows |> cast_as(ic::DeviceBase); let selected = base |> project({name: base.name, kind: base._kind});`。此时结果行只有 `name` 和 `kind`，其中 `kind` 的类型仍是 `ic::DeviceKind`。
 
 远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `unwrap_or!(row.status in [...], False)` 表达空值不匹配。
@@ -129,6 +131,10 @@ data rows = query_remote! {
 ```
 
 远端明细和分组投影都可以接 `top_per`。例如取每台设备的最新有效采样时，先筛选有效采样，再投影设备标识、时间、并列时使用的排序键和观测值。接着用 `out |> top_per({device: out.device_id}, desc(out.ts), asc(out.slot_id), 1) |> order_by(desc(out.temperature), asc(out.device_id)) |> top(50)`。分区排名作用于全部满足条件的采样，末尾的 `top(50)` 限定返回的设备数。
+
+按每个实体的当地日均值选出最差一天时，先 `group_by_identity(entity)`，在 `project` 中使用 `calendar_bucket(sample.ts, CalendarUnit::Day, ctx.tz)` 和模型发布的均值度量。给投影结果命名，`top_per` 的分区键和排序键都引用该投影的别名，最后按日均值对各实体全局排序取前 N。
+
+关联依赖完整范围时，先在远端按目标身份收窄范围，再查该身份的采样极值。若用最新采样判阈值，应先选每个实体的最新行，再筛阈值，最后限行。提前截断关联输入会漏匹配，左连接补出的空值也可能只是该行没有取回。
 
 query_remote! 的行级 filter 可用 is_some(a.optional_dimension) / is_none(a.optional_dimension) 筛选非 NULL / NULL，并可通过 && / || 与其他维度条件组合。使用模型发布的可空、可筛选维度成员；空字符串仍属于非 NULL，不等同于无数据。可空性包括字段声明和可选 Relation 引入的缺失；is_some/is_none 仅筛行，不自动改变输出字段类型，需要非空列时投影使用 not_none。这些条件在数据库内执行。可空标量参数可以保留身份下钻，例如 `filter((a.item_id == selected_id).unwrap_or!(False))`：Some(id) 精确匹配，None 配 False 返回空集，配 True 接受未知条件；None 不会取消筛选。参数保留业务类型及内部 codec。聚合度量阈值仍要求非空参数。
 
@@ -212,6 +218,10 @@ ratio(a,b) / growth_rate(a,b) 返回 Option(Ratio)；输入为空、ratio 分母
 时间转换用 to_epoch_millis(t)、to_datetime_utc(t)、to_datetime_tz(t,ctx.tz)，地区参数为 TimeZone；DateTimeTz 保留偏移和 IANA 时区。EpochMillis 可加减整数毫秒偏移，两个 EpochMillis 相减得到 Int 时长。时间比较、排序按瞬时值进行，日历分桶用下文的 calendar_bucket，时间显示见图表分册的“时间展示”。
 
 time_windows({epoch_millis:ctx.now,time_zone:ctx.tz},{unit:TimeUnit::Day,count:3,mode:WindowMode::Complete}) 返回从早到晚的窗口。unit 为 TimeUnit::Minute/Hour/Day/Week/Month/Quarter/Year，mode 为 WindowMode::Complete/Current/Rolling，均须检查期确定。每项含 label、zone、start/end；边界含 epoch_millis/date_time_utc/rfc3339。参数可写 windows[0].start.epoch_millis；窗口为 [start,end)。 Minute 和 Hour 使用固定经过时长。Complete 和 Current 从当前本地分钟或小时边界向前计算，Current 包含当前窗口。Rolling 以捕获的当前时刻为终点。分钟和小时标签带时区偏移，便于区分夏令时回拨时重复的本地时间。
+
+滚动 7×24 小时是一个区间，可用 `time_range(ctx.now - 604800000, ctx.now)`。若已明确选用 `time_windows` 的多个连续窗口，整个范围取首项的 `.start` 和末项的 `.end`。单项索引只取一个窗口。
+
+昨天按客户端当地日取值时，使用 `at_zone(calendar_period(shift_date(date_of(ctx.now, ctx.tz), CalendarUnit::Day, -1), CalendarUnit::Day), ctx.tz)`。`date_range(d, d)` 是空的半开区间。
 
 ### 日历区间
 

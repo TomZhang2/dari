@@ -100,6 +100,10 @@ console.log('Remote boundary: opaque non-SQL execution, lazy imports, shared cac
   const warning=(source:string)=>check(source,model).warnings.some(item=>item.code==='remote-take-incomplete');
   assert.equal(warning(take+localSum),true);
   assert.equal(warning(top+localSum),false);
+  const filtered='data selected=query! {from(raw).as!(r) |> filter(unwrap_or!(r.n > 0, False))};'+answer('Table(data=selected)');
+  assert.equal(warning(take+filtered),true);
+  const joined='data selected=query! {let a=from(raw); let b=from(raw); a |> left_join(b,unwrap_or!(a.n == b.n, False)) |> project({n:a.n}).as!(out) |> order_by(asc(out.n)) |> top(3)};'+answer('Table(data=selected)');
+  assert.equal(warning(top+joined),true);
   const ranked='data ranked=query! {from(raw).as!(r) |> distinct()};'+answer('Table(data=ranked)');
   assert.equal(warning(take+ranked),true);
   bound=3;

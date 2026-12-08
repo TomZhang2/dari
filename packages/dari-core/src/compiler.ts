@@ -102,7 +102,7 @@ export function analyze(source:string,model?:ModelPort,options:CheckOptions={}):
 function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:boolean;contextType?:Type;contextContractId?:string;host?:HostPort}={},diagnostics=new DiagnosticCollector(),partial=false):Program{
  const p:Program={treeNodes:[],references:[],types:new Map(Object.entries(builtinTypes)),bindings:new Map(),answer:'answer',source,warnings:[],model,modelContractId:model?.contractId,modelImplementationId:model?.implementationId,contextType:options.contextType,contextContractId:options.contextContractId,host:options.host};
  const failed=new Set<string>();let asset:string|undefined;
- const remoteInputs=new Map<string,{intent:IntentType;take?:Node;complete?:boolean}>();
+ const remoteInputs=new Map<string,{intent:IntentType;take?:Node;top?:Node;complete?:boolean}>();
  function probeRemote(intent:IntentType):CheckedIntent|undefined {
   try {
    const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
@@ -112,7 +112,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   }catch{return undefined;}
  }
  function completeRemote(remote:NonNullable<ReturnType<typeof remoteInputs.get>>):boolean {
-  if(!remote.take)return true;
+  if(!remote.take&&!remote.top)return true;
   if(remote.complete===undefined){
    const limit=remote.intent.steps.at(-1);
    const shape=probeRemote({...remote.intent,steps:remote.intent.steps.slice(0,-1)});
@@ -121,7 +121,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   }
   return remote.complete;
  }
- function warnRemoteSample(input:Plan,operation:Node,fields:Node[]=[]){
+ function warnRemoteSample(input:Plan,operation:Node,fields:Node[]=[],includeTop=false){
   const pending=[input],seen=new Set<Plan>(),takes=new Map<Node,{binding:string;grouped:boolean}>();
   while(pending.length){
    const plan=pending.pop()!;
@@ -130,16 +130,17 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    if(plan.input)pending.push(plan.input);
    for(const {binding} of plan.sources??[]){
     const remote=remoteInputs.get(binding);
-    if(remote?.take&&!takes.has(remote.take)&&!completeRemote(remote))takes.set(remote.take,{binding,grouped:remote.intent.steps.some(step=>step.kind==='group_by'||step.kind==='group_by_identity'||step.kind==='project'&&step.value.kind==='record'&&Object.values(step.value.fields).some(field=>field.kind==='member'&&field.member.kind==='measure'))});
+    const limit=remote?.take??(includeTop?remote?.top:undefined);
+    if(remote&&limit&&!takes.has(limit)&&!completeRemote(remote))takes.set(limit,{binding,grouped:remote.intent.steps.some(step=>step.kind==='group_by'||step.kind==='group_by_identity'||step.kind==='project'&&step.value.kind==='record'&&Object.values(step.value.fields).some(field=>field.kind==='member'&&field.member.kind==='measure'))});
     const upstream=p.bindings.get(binding)?.plan;
     if(upstream)pending.push(upstream);
    }
   }
   for(const [take,{binding,grouped}] of takes)p.warnings.push({
    at:operation.at,end:operation.end,asset,stage:'type',severity:'warning',code:'remote-take-incomplete',
-   message:'本地 '+operation.name+' 依赖远端 take('+take.args[0].value+')，结果可能缺少未取回的记录',
+   message:'本地 '+operation.name+' 依赖远端 '+take.name+'('+take.args[0].value+')，结果可能缺少未取回的记录',
    reason:'远端结果 '+binding+' 的'+(grouped?'聚合组数':'明细行数')+'尚未证明能在该上限内完整返回',
-   suggestion:remoteSumSuggestion(input,fields,take)??'若题意针对完整范围，在远端取数前执行统计、去重或排名'
+   suggestion:(includeTop?'若关联需要完整的匹配范围，先用目标身份限定远端查询，再在该范围内筛选或排名。尤其不要把截断后未匹配的行解释成源数据不存在。':remoteSumSuggestion(input,fields,take))??'若题意针对完整范围，在远端取数前执行筛选、统计、去重或排名'
   });
  }
  function remoteSumSuggestion(input:Plan,fields:Node[],take:Node):string|undefined {
@@ -655,6 +656,11 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   const maxRows=existsMode||setOp==='EXCEPT'||setOp==='INTERSECT'?bounds[0]:bounds.every(b=>b!==undefined)?setOp?bounds.reduce<number>((v,b)=>v+b!,0):bounds.reduce<number>((v,b,i)=>v*(sources[i].nullable?Math.max(1,b!):b!),1):undefined;
   const element:Type={kind:'schema',fields:setOp?setFields:fields};
   let plan:Plan={id:id++,kind:setOp?'set':'source',result:{element,container:'table',maxRows,ordering:joined||setOp?[]:sources[0].ordering},scope:setOp?{out:element}:scope,refs:setOp?Object.fromEntries(Object.keys(setFields).map(k=>['out.'+k,k])):refs,sources,join:joined?n.start.condition:undefined,setOp,existsMode};
+  if(joined){
+   // A left join can intentionally start from a ranked cohort. Check completeness of its lookup input.
+   const lookup=n.start.name==='left_join'?{...plan,sources:sources.slice(1)}:plan;
+   warnRemoteSample(lookup,n.start,[],true);
+  }
   function orderKeys(ordering:Ordering[],schema:Type,stage:number):Ordering[]{
    return ordering.map((o,i)=>{let key='_dari_'+stage+'_order_'+i;while(Object.hasOwn(schema.fields!,key))key+='_';return {key,direction:o.direction};});
   }
@@ -677,6 +683,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    filter(input,step){
     table(input,step);if(step.args.length!==1)err(step,'filter requires one predicate');
     bool(step.args[0],infer(step.args[0],input.scope));
+    warnRemoteSample(input,step);
     return node('filter',input,input.result,{predicate:step.args[0]});
    },
    group_by(input,step){
@@ -1432,7 +1439,8 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    const fields=shape.element.fields!;
    t=axes?{kind:'pivot',inner:shape.element,fields:{index:fields[axes.index],key:fields[axes.columns],value:fields[axes.values]}}:{kind:shape.container,inner:shape.element};
    kind='model';modelShape=shape;
-   remoteInputs.set(d.name,{intent,take:counted?countedStep:undefined});
+   const lastStep=d.value.steps.at(-1);
+   remoteInputs.set(d.name,{intent,take:counted?countedStep:undefined,top:lastStep?.name==='top'?lastStep:undefined});
   }
   else if(d.value.k==='tree'){t=tree(d.value.root);kind='tree';}
   else t=infer(d.value);
