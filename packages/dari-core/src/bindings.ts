@@ -176,7 +176,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   let r={...input,steps:[...input.steps],scope:new Map(input.scope)};
   if(['connect','exists'].includes(operation.name)&&r.language==='query'&&!r.projected){
    const args=operation.args;
-   if(args.length!==(operation.name==='exists'?4:3)||args.slice(1,3).some((v:Node)=>v.k!=='ref'||v.path.length!==1))fail(operation,operation.name+' requires a Relation symbol and two bound nodes'+(operation.name==='exists'?' followed by a peer predicate':''));
+   if((operation.name==='exists'?![4,5].includes(args.length):args.length!==3)||args.slice(1,3).some((v:Node)=>v.k!=='ref'||v.path.length!==1))fail(operation,operation.name+' requires a Relation symbol and two bound nodes'+(operation.name==='exists'?' followed by a peer predicate':''));
    for(const endpoint of args.slice(1,3)){
     if(r.scope.has(endpoint.path[0]))continue;
     const other=useRelation(endpoint.path[0],endpoint);

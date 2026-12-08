@@ -922,12 +922,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   for(const step of n.steps){
    const before=steps.length;
    if(step.name==='connect'||step.name==='exists'){
-    const [relation,from,to,predicate]=step.args;
-    if(step.args.length!==(step.name==='exists'?4:3)||relation.k!=='ref'||relation.path.length!==1||from.k!=='ref'||from.path.length!==1||to.k!=='ref'||to.path.length!==1)err(step,step.name+' requires a published Relation symbol and two bound nodes'+(step.name==='exists'?' followed by a peer predicate':''));
+    const [relation,from,to,predicate,minCount]=step.args;
+    if(step.args.length!==(step.name==='exists'?(minCount?5:4):3)||relation.k!=='ref'||relation.path.length!==1||from.k!=='ref'||from.path.length!==1||to.k!=='ref'||to.path.length!==1)err(step,step.name+' requires a published Relation symbol and two bound nodes'+(step.name==='exists'?' followed by a peer predicate':''));
     const r=model!.relations?.[relation.path[0]],a=aliases.get(from.path[0]),b=aliases.get(to.path[0]);
     if(!r)err(relation,'Unknown published Relation symbol '+relation.path[0]);
     if(a===undefined||b===undefined)err(step,'connect endpoints must be declared model nodes');
-    if(step.name==='exists')steps.push({kind:'exists',relation:r!,from:a!,to:b!,predicate:expression(predicate)});
+    if(step.name==='exists'){
+     if(minCount&&(minCount.k!=='literal'||!Number.isSafeInteger(minCount.value)||minCount.value<1))
+      err(minCount,'exists minimum match count requires a positive integer literal');
+     steps.push({kind:'exists',relation:r!,from:a!,to:b!,predicate:expression(predicate),...(minCount?{minCount:minCount.value}:{})});
+    }
     else {
      const actualFrom=nodes[a!].dataset;
      const actualTo=nodes[b!].dataset;

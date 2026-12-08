@@ -74,6 +74,8 @@ query_remote! 通过 from 引入模型源，用 `from(公开Dataset符号).as!(a
 
 关联只用于筛选时，用 `exists(Relation, from_node, to_node, peer_predicate)`。 跨设备域查询可先沿租户关系用 `exists` 按租户全名筛选，再 `cast_as(ic::DeviceBase)` 并在远端合并。若需要关联字段，可先用模型证明保留根设备粒度的 `connect`，再转换。端点按已发布关系的 from/to 顺序传入，谓词使用对端维度。可以从根节点或已通过 `connect` 引入的节点筛选，结果保留当前计划的行粒度。对端有多条匹配时，根节点的每行仍只计一次。遇到联接可能放大度量的诊断时，可以用此写法先筛选再聚合。
 
+
+直接关系的 `exists(Relation, from_node, to_node, peer_predicate, 2)` 要求对端至少有两条满足谓词的记录。第五个参数为正整数字面量，日期和状态等条件写在对端谓词中。
 ```dari
 data matched = query_remote! {
     let item = from(demo::Item);
