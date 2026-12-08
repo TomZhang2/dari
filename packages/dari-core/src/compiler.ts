@@ -1184,6 +1184,27 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    owner.checkedValueLabels=checked;
    spec.value_labels=Object.fromEntries(Object.keys(checked).map(key=>[key,{entries:[]} ]));
   }
+  if(owner.name==='Table'&&spec.scales!==undefined){
+   const source=configObject(object.fields.find((field:Node)=>field.name==='scales').value);
+   if(source.k!=='object')err(source,'Table scales requires a record of numeric field conversions');
+   for(const entry of source.fields){
+    const key=entry.name,conversion=spec.scales[key],field=fields[key];
+    const base=field&&present(field);
+    let numeric=base;
+    while(numeric?.kind==='nominal')numeric=numeric.inner;
+    if(!base||!['Int','Float'].includes(numeric?.name??''))
+     err(entry,'Table scale requires an existing numeric field: '+key);
+    if(!conversion||typeof conversion!=='object'||Array.isArray(conversion)||
+     Object.keys(conversion).length!==2||typeof conversion.factor!=='number'||
+     !Number.isFinite(conversion.factor)||conversion.factor<=0||
+     typeof conversion.unit!=='string'||!conversion.unit.trim())
+     err(entry,'Table scale requires a positive finite factor and a unit label');
+    if(spec.value_labels&&typeof spec.value_labels==='object'&&Object.hasOwn(spec.value_labels,key))err(entry,'Table scale and value_labels cannot target the same field');
+    const displayType={...base,presentation:{multiplier:conversion.factor,suffix:' '+conversion.unit}};
+    fields[key]=field.kind==='option'?{...field,inner:displayType}:displayType;
+   }
+   delete spec.scales;
+  }
   return spec;
  }
  function checkTableTotal(node:Node,data:Node){
@@ -1270,7 +1291,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const bound=presentationBound('data',pivotTable);
    if(bound)throw bound;
    if(pivotTable.pivot.max_columns>MAX_PIVOT_TABLE_COLUMNS)err(attrs.data,'Pivot Table allows at most '+MAX_PIVOT_TABLE_COLUMNS+' data columns; set max_columns accordingly',{code:'presentation-bound'});
-   const fields=pivotTable.type.inner!.fields!;
+   const fields={...pivotTable.type.inner!.fields!};
+   if(attrs.spec&&configObject(attrs.spec).fields?.some((field:Node)=>field.name==='scales'))err(attrs.spec,'Pivot Table supports title; its columns come from pivot');
    const spec=attrs.spec?figureSpec(attrs.spec,fields,n,env):{};
    for(const key of Object.keys(spec))if(!['title'].includes(key))err(attrs.spec,'Pivot Table supports title; its columns come from pivot');
    if(spec.title!==undefined&&typeof spec.title!=='string')err(attrs.spec,'Table title requires static text');

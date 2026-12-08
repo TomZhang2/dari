@@ -119,6 +119,8 @@ LineChart(data = daily, spec = {
 
 数值默认最多两位小数并去尾零；Int 完整显示。图表及 Table 可设 spec.precision:3（静态整数 0..12），优先于模型发布的展示精度，模型默认优先于系统默认。轴刻度、数值标签及提示框使用同一规则，Percent/Ratio 自动显示百分号；几何计算、排序及 SVG 内嵌输入保留原值。百分比堆叠只在最终显示时舍入，不能用其消除业务指标之间的加总限制。
 
+普通 Table 可用 `spec.scales` 在展示时换算数值列。例如 `scales: {rx_bytes: {factor: 0.000001, unit: "MB/s"}}` 将 byte/s 乘以 0.000001 并显示 MB/s。排序沿用输入表顺序，空值留空。可用 `spec.precision` 控制换算后的显示精度。
+
 ## 时间展示
 
 计算值与展示解耦：EpochMillis / DateTimeUtc 表达确定时刻，DateTimeTz 为同一时刻附带地区时区；LocalDate 只有日历日期，不参与时区转换。显示格式不改变原值、类型、分组或排序。不要截取 UTC 字符串来获得本地日期。
