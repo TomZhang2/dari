@@ -286,7 +286,7 @@ function sessionHandler(state, cwd, loadState) {
       });
     }
     if (completed) return [{...completed, question}];
-    if (phase === 'running' && !sendingPrompt && !answering.size && performance.now() - lastReconcile >= 10_000) {
+    if (sessionId && (phase === 'running' || phase === 'pending') && !sendingPrompt && !answering.size && performance.now() - lastReconcile >= 10_000) {
       void reconcile(1000).catch(() => {});
     }
     return [];
@@ -325,19 +325,22 @@ function sessionHandler(state, cwd, loadState) {
     if (method === 'POST' && path === '/advance') {
       if (!plan.length) return send(409, {error: '会话没有任务清单'});
       if (advancing || sendingPrompt || answering.size) return send(409, {error: '会话正在处理决策'});
-      if (!unconfirmedPrompt && (pendingInputs.length || phase !== 'idle' || (position >= 0 && !completed && !queueFinished))) {
-        return send(409, {error: '当前轮次尚未完成'});
-      }
-      const next = plan[position + 1];
-      if (!next) {
-        completed = undefined;
-        queueFinished = true;
-        return send(200, {status: 'accepted', progress: {progress: 'finished'}});
-      }
-
       advancing = true;
-      const requestId = unconfirmedPrompt ?? randomUUID();
       try {
+        if (sessionId && (phase === 'running' || phase === 'pending') && !pendingInputs.length && !unconfirmedPrompt) {
+          await reconcile(1000);
+        }
+        if (!unconfirmedPrompt && (pendingInputs.length || phase !== 'idle' || (position >= 0 && !completed && !queueFinished))) {
+          return send(409, {error: '当前轮次尚未完成'});
+        }
+        const next = plan[position + 1];
+        if (!next) {
+          completed = undefined;
+          queueFinished = true;
+          return send(200, {status: 'accepted', progress: {progress: 'finished'}});
+        }
+
+        const requestId = unconfirmedPrompt ?? randomUUID();
         const reply = await handle('POST', '/ask', {
           defer: true, requestId, text: next.text,
           questionId: next.task_id, nextContext: questionContext(next),
