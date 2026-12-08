@@ -4,6 +4,8 @@
 
 同一模型的多个远端分支可以各自筛选、投影，再在一个 `query_remote!` 中用 `a |> union_all(b)` 合并。分支使用同名、同序、业务类型一致的列，可以用固定标量区分来源。合并保留重复行，任一分支可空的列在结果中也可空。合并后按结果列统一排序，再用 `top(N)` 或 `truncate(N)` 限制返回行数。`truncate(N)` 的总数覆盖所有分支的完整结果。 如需按同一业务身份统计，可直接用 `merged |> count_distinct(merged.device_id)` 结束远端查询。它跨所有分支去重，忽略空值，并返回一行 `{count: Int}`。 合并后也可以先用 `group_by({key: merged.key})` 分组，再用 `project({key: grouped.key, n: count()})` 或 `sum(grouped.n)` 聚合。此时 `truncate(N)` 的总数按聚合后的分组计算。
 
+在同一个 `query_remote!` 中，已投影的分组结果也可以接 `group_by` 和 `project`，再排序限行。例如先投影每台设备的自然日和日均值，再按设备分组，用 `avg(grouped.daily_rate)` 对日均值取等权平均，最后 `order_by(...)` 接 `top(5)`。若要统计有效日数，在第一次分组前筛掉空采样。
+
 两支已将同一指标的逐条采样投影为 `cpu` 时，可以在合并后用空键分组，对全部非空采样等权求均值。聚合投影返回一行，直接结束远端查询。
 
 ```dari

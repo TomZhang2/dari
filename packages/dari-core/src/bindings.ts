@@ -6,7 +6,7 @@ import type {Diagnostic} from './diagnostics.ts';
 type Scope=Map<string,Node>;
 type Relation={
  kind:'relation';language:'query'|'select';bindings:Node[];start:Node;steps:Node[];
- branches?:Node[];editorBindings?:Node[];scope:Scope;orderingScope?:Scope;row:Node;projected:boolean;key:object;
+ branches?:Node[];regroup?:boolean;editorBindings?:Node[];scope:Scope;orderingScope?:Scope;row:Node;projected:boolean;key:object;
 };
 type Local=Relation|{kind:'value';name:string};
 const ref=(name:string,at:number):Node=>({k:'ref',path:[name],at});
@@ -75,7 +75,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  function emit(value:Node,label:string):string{
   const name=fresh();definitions.push({k:'internal_plan',name,value,at:value.at,internal:true,owner:declaration.owner??declaration.name,label});return name;
  }
- function ast(r:Relation):Node{return {k:r.language,bindings:r.bindings,start:r.start,branches:r.branches,steps:r.steps,editorBindings:r.editorBindings,at:block.at,end:block.end,loweredBindings:true};}
+ function ast(r:Relation):Node{return {k:r.language,bindings:r.bindings,start:r.start,branches:r.branches,regroup:r.regroup,steps:r.steps,editorBindings:r.editorBindings,at:block.at,end:block.end,loweredBindings:true};}
  function materialize(r:Relation,label:string):string{
   const previous=materialized.get(r.key);if(previous)return previous;
   const name=emit(ast(r),label);materialized.set(r.key,name);return name;
@@ -184,6 +184,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     r.bindings.push(...other.bindings.filter((b:Node)=>!r.bindings.some((a:Node)=>a.name===b.name)));
     r.scope.set(endpoint.path[0],other.row);
    }
+  }
+  if(r.language==='query'&&r.projected&&!r.branches&&operation.name==='group_by'&&r.steps.at(-1)?.name==='project'){
+   r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
   }
   // Preserve model ownership of ordering/selection whenever it can consume the
   // complete query; post-projection transforms become ordinary SQL plan nodes.

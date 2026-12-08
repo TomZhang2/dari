@@ -4,7 +4,7 @@ export type PivotSqlOptions = {
     values: string;
     maxRows: number;
     maxColumns: number;
-    rankColumns?: 'SumDescKeyAsc' | 'WindowMeasureDescKeyAsc';
+    rankColumns?: 'SumDescKeyAsc' | 'WindowMeasureDescKeyAsc' | 'FirstLastDeclineDescKeyAsc';
     rankSql?: string;
 };
 
@@ -21,12 +21,24 @@ export function pivotSql(sql: string, options: PivotSqlOptions, dialect: "sqlite
     if (options.rankColumns === 'WindowMeasureDescKeyAsc' && options.rankSql === undefined) {
         throw new Error('Checked pivot window ranking requires a ranking query');
     }
-    const ranked = options.rankColumns === 'SumDescKeyAsc' || options.rankSql !== undefined;
+    const decline = options.rankColumns === 'FirstLastDeclineDescKeyAsc';
+    const ranked = decline || options.rankColumns === 'SumDescKeyAsc' || options.rankSql !== undefined;
     const selection = ranked ? `, selected_keys AS MATERIALIZED (
     ${options.rankSql
         ? `SELECT ${identifier(options.columns)} AS pivot_key FROM (${options.rankSql}) AS ranked
            WHERE ${identifier(options.values)} IS NOT NULL`
-        : `SELECT pivot_key FROM coordinates
+        : decline
+            ? `SELECT pivot_key FROM (
+                 SELECT pivot_key,
+                        first_value(pivot_value) OVER (PARTITION BY pivot_key ORDER BY pivot_index) -
+                        first_value(pivot_value) OVER (PARTITION BY pivot_key ORDER BY pivot_index DESC) AS decline
+                 FROM coordinates WHERE pivot_value IS NOT NULL
+               ) AS scored
+               WHERE decline > 0
+               GROUP BY pivot_key, decline
+               ORDER BY decline DESC, pivot_key${collation} ASC
+               LIMIT ${maxColumns}`
+            : `SELECT pivot_key FROM coordinates
            GROUP BY pivot_key
            ORDER BY sum(pivot_value) DESC NULLS LAST, pivot_key${collation} ASC
            LIMIT ${maxColumns}`}

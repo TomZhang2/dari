@@ -72,3 +72,20 @@ test('ranked pivot selects one key set for the entire window and breaks ties by 
     assert.equal(rows[0].column_count, 2);
     assert.deepEqual(rows.map(r=>JSON.parse(r.cells)), [[[1,10],[9,8]],[[9,8]]]);
 });
+
+test('decline ranking uses the first and last nonnull values and returns the selected series', () => {
+    const statement = sqlitePivotSql('SELECT hour, device, rate FROM samples', {
+        index: 'hour', columns: 'device', values: 'rate',
+        maxRows: 4, maxColumns: 2, rankColumns: 'FirstLastDeclineDescKeyAsc',
+    });
+    const rows = query([
+        [0, 1, null], [1, 1, 8], [3, 1, 3],
+        [0, 2, 9], [1, 2, null], [2, 2, 2],
+        [0, 3, 8], [2, 3, 3],
+        [0, 4, 100], [2, 4, null],
+        [0, 5, 1], [3, 5, 10],
+    ], statement);
+    assert.deepEqual(rows.map(row => JSON.parse(row.cells)), [
+        [[1, null], [2, 9]], [[1, 8], [2, null]], [[2, 2]], [[1, 3]],
+    ]);
+});

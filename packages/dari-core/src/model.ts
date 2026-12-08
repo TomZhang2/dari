@@ -31,7 +31,7 @@ export type QueryExprType =
     {kind:'call';name:string;args:QueryExprType[]} |
     {kind:'binary';op:string;left:QueryExprType;right:QueryExprType} |
     {kind:'unary';op:string;value:QueryExprType};
-export type PivotOptions = {index:string;columns:string;values:string;max_rows:number;max_columns:number;rank_columns?:'SumDescKeyAsc'|'WindowMeasureDescKeyAsc'};
+export type PivotOptions = {index:string;columns:string;values:string;max_rows:number;max_columns:number;rank_columns?:'SumDescKeyAsc'|'WindowMeasureDescKeyAsc'|'FirstLastDeclineDescKeyAsc'};
 export type QueryOperation =
     {kind:'cast_as';target:string} |
     {kind:'pivot';options:PivotOptions} |
@@ -47,7 +47,7 @@ export type QueryOperation =
     {kind:'count_distinct';column:string} |
     {kind:'take_opt'};
 // This is the dependent query type passed to the model's semantic checker.
-export type IntentType = {kind:'query';nodes:NodeType[];root:number;branches?:IntentType[];pair?:{left:number;right:number};steps:(QueryOperation&{id:string})[]};
+export type IntentType = {kind:'query';nodes:NodeType[];root:number;branches?:IntentType[];regroup?:boolean;pair?:{left:number;right:number};steps:(QueryOperation&{id:string})[]};
 export type ProofReceipt={contractId:string;inputDigest:string;consumedStepIds:string[]};
 export type ModelShape = {element:Type;container:'table'|'option';maxRows?:number;pivot?:PivotOptions};
 export type CheckedIntent = ModelShape & {plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
@@ -137,7 +137,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 default:throw Error('Unsupported intent expression '+(e as {kind:string}).kind);
             }
         }
-        return mark({root:intent.nodes[intent.root]?.id??'',...(intent.branches?{branches:intent.branches.map(encode)}:{}),...(intent.pair?{pair:{left:intent.nodes[intent.pair.left].id,right:intent.nodes[intent.pair.right].id}}:{}),nodes:intent.nodes.map(n=>mark({id:n.id,dataset:n.dataset.symbol},n)),steps:intent.steps.map(step=>{
+        return mark({root:intent.nodes[intent.root]?.id??'',...(intent.branches?{branches:intent.branches.map(encode)}:{}),...(intent.regroup?{regroup:true}:{}),...(intent.pair?{pair:{left:intent.nodes[intent.pair.left].id,right:intent.nodes[intent.pair.right].id}}:{}),nodes:intent.nodes.map(n=>mark({id:n.id,dataset:n.dataset.symbol},n)),steps:intent.steps.map(step=>{
             let body:unknown;
             switch(step.kind){
                 case 'exists':body={relation:step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;

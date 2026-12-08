@@ -1040,13 +1040,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      const selects=(node:Node|undefined,field:string)=>node?.k==='projection'&&node.path.length===1&&node.path[0]===field;
      const metric=score?.args?.[0];
      if(rank.k!=='array'||rank.items.length!==2||score.k!=='call'||score.name!=='desc'||score.args.length!==1||
-      metric?.k!=='call'||!['sum','window_measure'].includes(metric.name)||metric.args.length!==1||!selects(metric.args[0],values)||
+      metric?.k!=='call'||!['sum','window_measure','first_last_decline'].includes(metric.name)||metric.args.length!==1||!selects(metric.args[0],values)||
       tie.k!=='call'||tie.name!=='asc'||tie.args.length!==1||!selects(tie.args[0],columns)){
-      err(rank,'Use rank_columns: [desc(sum($.'+values+')), asc($.'+columns+')] or rank_columns: [desc(window_measure($.'+values+')), asc($.'+columns+')] to select the top max_columns keys across the full window');
+      err(rank,'Use rank_columns: [desc(sum($.'+values+')), asc($.'+columns+')] or rank_columns: [desc(window_measure($.'+values+')), asc($.'+columns+')] or rank_columns: [desc(first_last_decline($.'+values+')), asc($.'+columns+')] to select the top max_columns keys across the full window');
      }
     }
     const pivotOptions={index,columns,values,max_rows:budget('max_rows'),max_columns:budget('max_columns'),
-     ...(rank?{rank_columns:rank.items[0].args[0].name==='window_measure'?'WindowMeasureDescKeyAsc' as const:'SumDescKeyAsc' as const}:{})};
+     ...(rank?{rank_columns:rank.items[0].args[0].name==='window_measure'?'WindowMeasureDescKeyAsc' as const:rank.items[0].args[0].name==='first_last_decline'?'FirstLastDeclineDescKeyAsc' as const:'SumDescKeyAsc' as const}:{})};
     options.modelPivotOptions=pivotOptions;
     modelLocations.set(pivotOptions,options);
     steps.push({kind:'pivot',options:pivotOptions});
@@ -1073,7 +1073,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else err(step,'Unsupported model query operation '+step.name);
    for(const added of steps.slice(before))modelLocations.set(added,step);
   }
-  const intent:IntentType={kind:'query',nodes,root:branches?0:pair?.left??aliases.get(n.start.path[0])!,...(branches?{branches}:{}),...(pair?{pair}:{}),steps:steps.map((step,i)=>{const result={...step,id:'step_'+i};const origin=modelLocations.get(step);if(origin)modelLocations.set(result,origin);return result;})};modelLocations.set(intent,n);return intent;
+  const intent:IntentType={kind:'query',nodes,root:branches?0:pair?.left??aliases.get(n.start.path[0])!,...(branches?{branches}:{}),...(n.regroup?{regroup:true}:{}),...(pair?{pair}:{}),steps:steps.map((step,i)=>{const result={...step,id:'step_'+i};const origin=modelLocations.get(step);if(origin)modelLocations.set(result,origin);return result;})};modelLocations.set(intent,n);return intent;
  }
  function constant(n:Node|undefined,fields?:Record<string,Type>,path='option'):any{
   if(!n)return err({k:'literal',at:0},'Expected a previously declared static option');
@@ -1493,6 +1493,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      const left=filterBound(expr.left),right=filterBound(expr.right);
      if(expr.op==='&&')return Math.min(left??Infinity,right??Infinity);
      if(left!==undefined&&right!==undefined)return left+right;
+    }
+    if(wanted.rank_columns==='FirstLastDeclineDescKeyAsc'&&!numeric(shape.element.fields![wanted.values])){
+     err(d.value.steps.at(-1)!,'Pivot first_last_decline requires a numeric metric');
     }
     if(wanted.rank_columns==='SumDescKeyAsc'){
      const metric=shape.element.fields![wanted.values];
