@@ -147,3 +147,9 @@ data daily = query_remote! {
 ```
 
 固定地区用 `TimeZone` 显式指定，例如 `data zone = TimeZone("America/New_York");`。示例使用 `America/New_York` 演示语法；实际地区应来自用户要求或上下文，不能从示例推定。远端 zone 须为非空 TimeZone 参数，普通 String 成员不是地区身份。模型决定日历语义，适配 PostgreSQL/SQLite；分桶键用于分组，筛选边界用 DateRange/at_zone。无效地区报错，无默认时区回退；DateTimeLocal 和固定时长分桶尚未提供。
+
+### 按整体均值筛选投影结果
+
+在同一个远端查询里，先投影每个设备的窗口均值为 `rows.cpu`，再写 `rows |> filter(rows.cpu > avg(rows.cpu)) |> order_by(desc(rows.cpu), asc(rows.id)) |> top(100)`。阈值使用同一份投影结果，空值不参与均值计算，阈值为空时没有匹配行。需要总数时可用 `truncate(n)`。
+
+统计 IC 设备厂商时，可分别投影网络、服务器、存储、FC 交换机、PON 设备的厂商字段为同名列，`union_all` 后用 `count_distinct(merged.vendor)` 返回全局去重基数。

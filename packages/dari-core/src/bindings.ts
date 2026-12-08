@@ -185,12 +185,12 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     r.scope.set(endpoint.path[0],other.row);
    }
   }
-  if(r.language==='query'&&r.projected&&!r.branches&&operation.name==='group_by'&&r.steps.at(-1)?.name==='project'){
+  if(r.language==='query'&&r.projected&&!r.branches&&(operation.name==='group_by'||operation.name==='filter'&&operation.args[0]?.k==='binary'&&operation.args[0].right?.name==='avg')&&r.steps.at(-1)?.name==='project'){
    r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
   }
   // Preserve model ownership of ordering/selection whenever it can consume the
   // complete query; post-projection transforms become ordinary SQL plan nodes.
-  if(r.language==='query'&&r.projected&&(!['order_by','top_per','truncate_per','cast_as','truncate','top','take_opt','pivot','count_distinct'].includes(operation.name)&&!(r.branches&&['group_by','project'].includes(operation.name))&&!(operation.name==='project'&&r.steps.at(-1)?.name==='cast_as')||r.steps.some((s:Node)=>['truncate','top','take_opt'].includes(s.name)))){
+  if(r.language==='query'&&r.projected&&(!['order_by','top_per','truncate_per','cast_as','truncate','top','take_opt','pivot','count_distinct'].includes(operation.name)&&!(r.branches&&(['group_by','project'].includes(operation.name)||r.regroup&&operation.name==='filter'))&&!(operation.name==='project'&&r.steps.at(-1)?.name==='cast_as')||r.steps.some((s:Node)=>['truncate','top','take_opt'].includes(s.name)))){
    // Keep remote ordering/take inside its acquisition boundary. A local
    // successor consumes bounded rows, never a fragment of remote SQL.
    if(operation.name==='distinct'&&r.branches&&r.steps.length===0){

@@ -600,7 +600,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      const t=infer(input,env,aggregate,groupKeys);
      if(t.kind==='option'&&t.inner?.kind==='schema')err(n,'take_opt input is already an optional row',{code:'plan-operator-context',reason:name+': '+show(t)+' 已经是可选单行结果，无需再次取首行',suggestion:'直接引用 '+name+'；读取列用 map_opt('+name+', $.field)，或在 tree! 中用 if let Some(row) 解构'});
     }
-    err(n,n.name+' requires a query pipeline context',{code:'plan-operator-context',reason:n.name+' 是关系计划算子，不是顶层标量函数',suggestion:n.name==='take_opt'?'表结果写为 query_local! { let rows = from('+name+'); rows |> take_opt() }；若输入可能多于一行，先按任务口径 order_by，再 take_opt()':'在 query_local! 或 query_remote! 内按相应算子契约组合计划；顶层数据先通过 from(data) 引入，例如 query_local! { let rows = from(prepared); rows |> project({value:rows.value}) }'});
+    err(n,n.name+' requires a query pipeline context',{code:'plan-operator-context',reason:n.name+' 是关系计划算子，不是顶层标量函数',suggestion:n.name==='take_opt'&&options.disableLocalQuery?'在支持 take_opt() 的原远端查询内按业务口径取单行。整体聚合可直接保留单行表，远端合并或重新分组后可排序并用 top(1)。':n.name==='take_opt'?'表结果写为 query_local! { let rows = from('+name+'); rows |> take_opt() }；若输入可能多于一行，先按任务口径 order_by，再 take_opt()':'在 query_local! 或 query_remote! 内按相应算子契约组合计划；顶层数据先通过 from(data) 引入，例如 query_local! { let rows = from(prepared); rows |> project({value:rows.value}) }'});
    }
    err(n,'Unknown built-in '+n.name+'; arbitrary function execution is unavailable');
   }
@@ -971,6 +971,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      }else fields[name]=expression(value);
     }
     steps.push({kind:step.name==='group_by'?'group_by':'project',value:{kind:'record',fields}});
+   }else if(n.regroup&&step.name==='filter'){
+    const [predicate]=step.args;
+    if(step.args.length!==1||predicate.k!=='binary'||!['<','>','<=','>=','==','!='].includes(predicate.op)||
+     predicate.right.k!=='call'||predicate.right.name!=='avg'||predicate.right.args.length!==1)
+     err(step,'Remote relative filter requires a projected column compared with avg(projected.column)');
+    const left=expression(predicate.left),operand=expression(predicate.right.args[0]);
+    if(left.kind!=='output'||operand.kind!=='output')err(step,'Remote relative filter requires projected columns');
+    steps.push({kind:'filter',predicate:{kind:'binary',op:predicate.op,left,right:{kind:'call',name:'avg',args:[operand]}}});
    }else if(['filter','project'].includes(step.name)){
     if(step.args.length!==1)err(step,step.name+' requires one expression');
     steps.push(step.name==='filter'?{kind:'filter',predicate:expression(step.args[0])}:{kind:'project',value:expression(step.args[0])});
@@ -1052,6 +1060,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     steps.push({kind:'pivot',options:pivotOptions});
    }else if(step.name==='take_opt'){
     if(step.args.length)err(step,'take_opt accepts no arguments');
+    if(branches)err(step,'take_opt() is unavailable after remote regroup or union_all',{
+     suggestion:'整体聚合保留单行表。需要从多行结果取首行时，按业务口径排序后用 top(1)。'
+    });
     steps.push({kind:'take_opt'});
    }else if(step.name==='count_distinct'){
     const [value]=step.args;
