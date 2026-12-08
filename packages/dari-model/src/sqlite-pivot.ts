@@ -4,7 +4,8 @@ export type PivotSqlOptions = {
     values: string;
     maxRows: number;
     maxColumns: number;
-    rankColumns?: 'SumDescKeyAsc';
+    rankColumns?: 'SumDescKeyAsc' | 'WindowMeasureDescKeyAsc';
+    rankSql?: string;
 };
 
 /** Pack a checked aggregate query at the remote execution boundary. */
@@ -17,12 +18,18 @@ export function pivotSql(sql: string, options: PivotSqlOptions, dialect: "sqlite
     const collation = dialect === "sqlite" ? " COLLATE BINARY" : textKey ? ' COLLATE "C"' : "";
     const cells = dialect === "sqlite" ? "json_group_array(json_array(pivot_key, pivot_value) ORDER BY pivot_key)" :
         `json_agg(json_build_array(pivot_key, pivot_value) ORDER BY pivot_key${collation})::text`;
-    const ranked = options.rankColumns === 'SumDescKeyAsc';
+    if (options.rankColumns === 'WindowMeasureDescKeyAsc' && options.rankSql === undefined) {
+        throw new Error('Checked pivot window ranking requires a ranking query');
+    }
+    const ranked = options.rankColumns === 'SumDescKeyAsc' || options.rankSql !== undefined;
     const selection = ranked ? `, selected_keys AS MATERIALIZED (
-    SELECT pivot_key FROM coordinates
-    GROUP BY pivot_key
-    ORDER BY sum(pivot_value) DESC NULLS LAST, pivot_key${collation} ASC
-    LIMIT ${maxColumns}
+    ${options.rankSql
+        ? `SELECT ${identifier(options.columns)} AS pivot_key FROM (${options.rankSql}) AS ranked
+           WHERE ${identifier(options.values)} IS NOT NULL`
+        : `SELECT pivot_key FROM coordinates
+           GROUP BY pivot_key
+           ORDER BY sum(pivot_value) DESC NULLS LAST, pivot_key${collation} ASC
+           LIMIT ${maxColumns}`}
 ), selected_coordinates AS MATERIALIZED (
     SELECT coordinates.* FROM coordinates JOIN selected_keys USING (pivot_key)
 )` : '';

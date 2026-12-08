@@ -16,6 +16,7 @@ export const DEFAULTS = {
   queryTimeoutMs: 30000,
   queryMaxRows: 200,
   requireRunApproval: false,
+  disableLocalQuery: true,
 };
 
 /** 工作区 dari.json 里插件认得的声明。 */
@@ -28,6 +29,7 @@ export interface DataSeerDeclaration {
   queryTimeoutMs?: number;
   queryMaxRows?: number;
   requireRunApproval?: boolean;
+  disableLocalQuery?: boolean;
 }
 
 /** 部署 profile 的默认设置与宿主集成配置（VA 配置见 src/va.ts）。 */
@@ -49,6 +51,7 @@ export interface Settings {
   queryTimeoutMs: number;
   queryMaxRows: number;
   requireRunApproval: boolean;
+  disableLocalQuery: boolean;
   workspaceRoot: string;
   workspaceFile: string;
 }
@@ -124,6 +127,7 @@ export function resolveSettings(root: string, config: PluginConfig | undefined):
   };
   // 部署的执行审批策略由管理员控制。
   if(config?.requireRunApproval!==undefined)settings.requireRunApproval=config.requireRunApproval;
+  if(typeof settings.disableLocalQuery!=='boolean')throw new Error('disableLocalQuery must be boolean');
   if(typeof settings.requireRunApproval!=='boolean')throw new Error('requireRunApproval must be boolean');
   const missing: string[] = [];
   if (typeof settings.domain !== 'string' || settings.domain.length === 0) missing.push('domain');

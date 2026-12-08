@@ -39,7 +39,7 @@ export async function createIntegration(options:{model?:string;database?:string;
   }
   if(query.pivot){
    const {index,columns,values,max_rows,max_columns}=query.pivot;
-   const sql=pivotSql(query.sql,{index,columns,values,maxRows:max_rows,maxColumns:max_columns,rankColumns:query.pivot.rank_columns},
+   const sql=pivotSql(query.sql,{index,columns,values,maxRows:max_rows,maxColumns:max_columns,rankColumns:query.pivot.rank_columns,rankSql:query.rankSql},
     postgres?'postgres':'sqlite',query.columns.find(column=>column.name===columns)?.type==='String');
    const packed=postgres?postgres.read({...query,sql}).rows:db!.prepare(sql).all(...query.bindings);
    const axes=packed[0];

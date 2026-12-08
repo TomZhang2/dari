@@ -8,7 +8,6 @@ export const X_TYPES = ['Int','Float','String','Rfc3339','DateTimeTz','EpochMill
 export type XType = typeof X_TYPES[number];
 
 export interface ChartSpec {
-  allowNoData?: boolean;
   valueMin?: number;
   donut?: boolean | null;
   /** 图元专属：line / area 的缺失点连成直线还是断开。 */
@@ -90,8 +89,8 @@ const parseLayout = (raw: unknown): { layout: LayoutOverrides } | { error: strin
 /** 解析表格规格：`columns` 选列与顺序，`title` 是表注。
  *  展示哪一份数据由入参顶层的 `src` 给——与图共用同一个字段。 */
 export class TableSpecValidationError extends Error {}
-export const parseTableSpec = (spec: Record<string, unknown>): { title: string | null; columns: string[] | null; labels: Record<string,string>; allowNoData: boolean } => {
-  const unknown = Object.keys(spec).filter(key => !['kind','title','columns','labels','allowNoData'].includes(key));
+export const parseTableSpec = (spec: Record<string, unknown>): { title: string | null; columns: string[] | null; labels: Record<string,string> } => {
+  const unknown = Object.keys(spec).filter(key => !['kind','title','columns','labels'].includes(key));
   if (unknown.length) throw new TableSpecValidationError(`Unknown table spec fields: ${unknown.join(', ')}; see tools/render_figure#kinds/table`);
   if (spec.columns !== undefined && spec.columns !== null && (!Array.isArray(spec.columns)
       || spec.columns.length === 0 || spec.columns.some(name => typeof name !== 'string' || name === '')
@@ -100,9 +99,7 @@ export const parseTableSpec = (spec: Record<string, unknown>): { title: string |
   }
   if (spec.title !== undefined && spec.title !== null && typeof spec.title !== 'string') throw new TableSpecValidationError('table title must be a string');
   if (spec.labels !== undefined && (!isRecord(spec.labels) || Object.values(spec.labels).some(value=>typeof value!=='string'||!value.trim()))) throw new TableSpecValidationError('table labels must map column names to nonempty strings');
-  if (spec.allowNoData !== undefined && typeof spec.allowNoData !== 'boolean') throw new TableSpecValidationError('spec.allowNoData must be a boolean');
   return {
-    allowNoData: spec.allowNoData !== false,
     title: typeof spec.title === 'string' && spec.title.trim() !== '' ? spec.title.trim() : null,
     columns: Array.isArray(spec.columns) ? spec.columns as string[] : null,
     labels: (spec.labels ?? {}) as Record<string,string>,
@@ -121,7 +118,7 @@ const referencedColumns = (spec: ChartSpec): string[] =>
     // 空字符串表示"这个图元不需要这一项"（如 histogram 没有 x），不该被当成一个列名去核对。
     .filter((name): name is string => typeof name === 'string' && name !== '');
 
-/** 数据里缺了哪些被引用的列。空数据没有列可校验，也不该因此报错——空结果由 allowNoData 决定是否允许交付。 */
+/** 数据里缺了哪些被引用的列。空数据没有列可校验。 */
 export const missingColumns = (spec: ChartSpec, columns: readonly string[], rowCount: number): string[] =>
   rowCount === 0 ? [] : referencedColumns(spec).filter((name) => !columns.includes(name));
 
@@ -195,7 +192,7 @@ const parseMarks = (raw: unknown, kind: ChartKind): { marks: MarkLine[] } | { er
 
 /** 顶层与嵌套对象的键名清单：错误层级诊断指向正确路径。 */
 const STYLE_KEYS = ['sort', 'labels', 'colors'];
-const SPEC_KEYS = ['valueMin', 'allowNoData', 'kind', 'title', 'x', 'value', 'series', 'x_type', 'xLabel', 'valueLabel', 'unit', 'stack', 'size', 'second', 'marks', 'bins', 'donut', 'connectNulls', 'entityColor', 'style', 'layout'];
+const SPEC_KEYS = ['valueMin', 'kind', 'title', 'x', 'value', 'series', 'x_type', 'xLabel', 'valueLabel', 'unit', 'stack', 'size', 'second', 'marks', 'bins', 'donut', 'connectNulls', 'entityColor', 'style', 'layout'];
 const specKeys = (kind:ChartKind):string[] => SPEC_KEYS.filter(key => {
   if(key==='x_type')return kind==='line'||kind==='area';
   if(kind==='histogram'&&(key==='x'||key==='series'))return false;
@@ -275,9 +272,7 @@ export const parseChartSpec = (raw: unknown): { spec: ChartSpec } | { error: str
     const value = record[name];
     return typeof value === 'string' && value.length > 0 ? value : null;
   };
-  if (record.allowNoData !== undefined && typeof record.allowNoData !== 'boolean') return {error:'spec.allowNoData must be a boolean'};
   const spec: ChartSpec = {
-    allowNoData: record.allowNoData !== false,
     kind: kind as ChartSpec['kind'],
     title: text('title'),
     x: text('x') ?? '',

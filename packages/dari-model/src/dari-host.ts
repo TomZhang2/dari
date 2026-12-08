@@ -41,7 +41,7 @@ function bucketOptions(value:any,checking:boolean){
 }
 
 // Public DARI names are independent of the chart renderer's JS vocabulary.
-const chartNames:Record<string,string>={allow_no_data:'allowNoData',value_min:'valueMin',connect_nulls:'connectNulls',entity_color:'entityColor',x_label:'xLabel',value_label:'valueLabel'};
+const chartNames:Record<string,string>={value_min:'valueMin',connect_nulls:'connectNulls',entity_color:'entityColor',x_label:'xLabel',value_label:'valueLabel'};
 const layoutNames:Record<string,string>={label_font:'labelFont',title_font:'titleFont',slant_ticks:'slantTicks',tick_count:'tickCount'};
 function chartInput(raw:Record<string,unknown>,names=chartNames):Record<string,unknown>{
  const result:Record<string,unknown>={};
@@ -208,7 +208,7 @@ const host={
   const label=(key:string,value:unknown)=>Object.hasOwn(labels,key)?labels[key].entries.get(value)??labels[key].fallback:undefined;
   if(spec.kind==='table'){
    const shown=rows.map(row=>Object.fromEntries(Object.entries(row).map(([key,value])=>[key,label(key,value)??(fields[key]?formatValue(fields[key],value,precision(raw.precision),(raw.formats as any)?.[key]):value)])));
-   const t=parseTableSpec(spec),content=tableMarkdown(shown,{allowNoData:t.allowNoData,columns:t.columns??Object.keys(fields),labels:t.labels,...(t.title?{title:t.title}:{})});
+   const t=parseTableSpec(spec),content=tableMarkdown(shown,{columns:t.columns??Object.keys(fields),labels:t.labels,...(t.title?{title:t.title}:{})});
    if('error'in content)throw Error(content.error);
    return {kind:'table' as const,content:content.embedded,html:renderMarkdown(content.embedded,()=>{throw Error('Unexpected table fence');}),title:t.title??'Table'};
   }

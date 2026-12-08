@@ -6,7 +6,7 @@ import {sqlite} from '../packages/dari/src/adapters/sqlite.ts';
 const db=new DatabaseSync(':memory:');
 db.exec("CREATE TABLE items(id TEXT,name TEXT);INSERT INTO items VALUES('a','A'),('b','B')");
 const prefix='type R=Schema({id:String,name:String});data src:Table(R)=source("items");';
-const compile=(body:string)=>check(prefix+'data rows=query! {'+body+'};answer tree! { Answer [Table(data=rows,spec={allow_no_data:True})]};',undefined,{allowTestSources:true});
+const compile=(body:string)=>check(prefix+'data rows=query_local! {'+body+'};answer tree! { Answer [Table(data=rows)]};',undefined,{allowTestSources:true});
 const run=(body:string)=>resolve(compile(body),sqlite(db)).values.rows;
 const input='let a=from(src);let b=from(src);';
 for(const op of ['join','left_join','semi_join'])assert.deepEqual(run(input+`let result=a |> ${op}(b,a.id==b.id) |> project({id:a.id});result |> order_by(asc(result.id)) |> top(10)`),[{id:'a'},{id:'b'}]);
@@ -29,7 +29,7 @@ db.close();console.log('Pipeline relations: all binary operators, chained joins/
   db.exec("CREATE TABLE nullable_items(name TEXT); INSERT INTO nullable_items VALUES ('A'),(NULL)");
   const runSet=(op:string,reverse=false)=>{
    const p=check(`data a=table([{name:"A"}]); data b:Table(Schema({name:Option(String)}))=source("nullable_items");
-    data rows=query! {let x=from(a);let y=from(b);${reverse?'y':'x'} |> ${op}(${reverse?'x':'y'}).as!(r) |> order_by(asc(r.name)) |> top(10)};
+    data rows=query_local! {let x=from(a);let y=from(b);${reverse?'y':'x'} |> ${op}(${reverse?'x':'y'}).as!(r) |> order_by(asc(r.name)) |> top(10)};
     answer tree! {Answer [Table(data=rows)]};`,undefined,{allowTestSources:true});
    return {type:p.bindings.get('rows')?.type.inner?.fields?.name.kind,
     rows:resolve(p,sqlite(db)).values.rows.map((row:{name:string|null})=>row.name)};

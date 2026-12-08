@@ -6,23 +6,23 @@ import {sqlite} from '../packages/dari/src/adapters/sqlite.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 const db=new DatabaseSync(':memory:');
 const prefix='data input=table([{n:1},{n:2},{n:3}]);';
-function local(body:string){return resolve(check(prefix+`data result=query! {${body}};answer tree! {Answer [Table(data =result)]};`),sqlite(db)).values.result;}
+function local(body:string){return resolve(check(prefix+`data result=query_local! {${body}};answer tree! {Answer [Table(data =result)]};`),sqlite(db)).values.result;}
 try{
  assert.deepEqual(local(`let r=from(input);let r=r |> filter(r.n>1);let old=r;let r=r |> project({text:"new"}).as!(out);r |> order_by(asc(r.text)) |> top(2)`),[{text:'new'},{text:'new'}]);
  assert.deepEqual(local(`let r=from(input);let old=r;let r=r |> filter(r.n>1);old |> project({n:old.n}).as!(sorted) |> order_by(asc(sorted.n)) |> top(3)`),[{n:1},{n:2},{n:3}]);
  assert.deepEqual(local(`from(input).as!(r) |> filter(r.n>1).as!(r) |> project({n:r.n+10}).as!(r) |> order_by(desc(r.n)) |> top(2)`),[{n:13},{n:12}]);
  assert.deepEqual(local(`let r=from(input).as!(r);let saved=r;let r=r |> project({text:"new"}).as!(r);saved |> project({n:saved.n}).as!(sorted) |> order_by(asc(sorted.n)) |> top(3)`),[{n:1},{n:2},{n:3}]);
  assert.deepEqual(local(`let r=from(input);r.as!(r) |> project({n:r.n}).as!(r) |> order_by(asc(r.n)) |> top(1)`),[{n:1}]);
- const global=`data n=2;data r=table([{n:1},{n:2},{n:3}]);data result=query! {let r=from(r);let n=n+1;r |> filter(r.n<n) |> project({n:r.n}).as!(r) |> order_by(asc(r.n)) |> top(3)};answer tree! {Answer [Table(data =result)]};`;
+ const global=`data n=2;data r=table([{n:1},{n:2},{n:3}]);data result=query_local! {let r=from(r);let n=n+1;r |> filter(r.n<n) |> project({n:r.n}).as!(r) |> order_by(asc(r.n)) |> top(3)};answer tree! {Answer [Table(data =result)]};`;
  assert.deepEqual(resolve(check(global),sqlite(db)).values.result,[{n:1},{n:2}]);
  assert.throws(()=>local(`let r=r |> project({n:r.n}).as!(out);r`),/Unknown relation binding/);
- const compileLocal=(body:string)=>check(prefix+`data result=query! {${body}};answer tree! {Answer [Table(data=result)]};`);
+ const compileLocal=(body:string)=>check(prefix+`data result=query_local! {${body}};answer tree! {Answer [Table(data=result)]};`);
  const warnings=(body:string)=>compileLocal(body).warnings.filter(d=>d.code==='let-alias-shadow');
  const simple='let r=from(input).as!(r);r |> order_by(asc(r.n)) |> top(2)';
  const redundant=warnings(simple);
  assert.equal(redundant.length,1);
  assert.match(redundant[0].message,/postfix binding is unused/);
- assert.equal(redundant[0].at,(prefix+'data result=query! {').length+simple.indexOf('as!(r)')+4);
+ assert.equal(redundant[0].at,(prefix+'data result=query_local! {').length+simple.indexOf('as!(r)')+4);
  assert.equal(redundant[0].asset,'result');
  assert.match(redundant[0].suggestion!,/let rows = from/);
  const used=warnings('let r=from(input).as!(r) |> filter(r.n>1);r |> order_by(asc(r.n)) |> top(2)');

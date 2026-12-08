@@ -11,7 +11,6 @@ export const TABLE_MAX_COLUMNS = 12;
 const CELL_MAX_CHARS = 60;
 
 export interface TableSpec {
-  allowNoData?: boolean;
   /** 展示的列与顺序；省略就按数据里出现的列顺序。 */
   columns?: string[];
   /** 数据列名到展示表头的映射。 */
@@ -55,7 +54,6 @@ export function tableMarkdown(
   rows: readonly Record<string, unknown>[],
   spec: TableSpec,
 ): { embedded: string; columns: string[] } | { error: string } {
-  if (rows.length === 0 && spec.allowNoData === false) return { error: '表格没有数据。当前 spec.allow_no_data 为 False' };
   if (rows.length > TABLE_MAX_ROWS) {
     return { error: `表最多 ${TABLE_MAX_ROWS} 行（收到 ${rows.length} 行）：先聚合或投影，再出表；`
       + '要展示完整明细，用图或报表里的其他表达。' };

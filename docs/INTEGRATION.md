@@ -32,7 +32,7 @@ export async function createIntegration(options): Promise<Integration> {
 
 CLI/service 每次执行创建独立的内存 SQLite 工作库。`--database` 为可信 integration 提供 options.database，不作为本地工作库；纯本地程序无需该参数。集成模块按需打开业务数据库，检查与 LSP 不读取业务行。
 
-远端节点每次执行只取数一次。直接进入 tree 的结果不导入 SQLite；本地 query! 引用时按需导入一次，同次执行复用。导入按 codec 编码，并保存已证明排序的隐藏序号；隐藏列不进入用户 Schema 或展示。成功或失败结束时清理临时表。远端每个实际执行阶段须证明最多 500 行，单个展示输入须证明最多 110 行；执行时再核对实际行数。
+远端节点每次执行只取数一次。直接进入 tree 的结果不导入 SQLite；本地 query_local! 引用时按需导入一次，同次执行复用。导入按 codec 编码，并保存已证明排序的隐藏序号；隐藏列不进入用户 Schema 或展示。成功或失败结束时清理临时表。远端每个实际执行阶段须证明最多 500 行，单个展示输入须证明最多 110 行；执行时再核对实际行数。
 
 ## 展现与上下文
 
@@ -79,12 +79,12 @@ const executor: UqlExecutor = {
 - `read` 在宿主执行线程上同步返回；异步引擎像 PostgreSQL 执行器那样在 worker 中等待
 - 引擎须支持模型渲染出的 UQL 函数、窗口函数和纯位置 `?` 绑定，并按模型发布的存储编码返回值；行数不得超过已证明的上界，宿主会复核
 - 可信集成通过 `createIntegration({model, dialect: "Uql", uql: executor})` 传入执行器；DSH 部署 profile 在插件配置 `dari.uqlExecutor` 指定一个模块路径，该模块导出 `openUqlExecutor(options)` 并返回满足契约的对象，`loadUqlExecutor` 复核模块契约。UQL 方言缺少执行器时以 `UQL dialect requires a UQL executor` 拒绝
-- UQL 远端不需要工作区 `dataFile`；本地 `query!` 仍使用独立的内存 SQLite
+- UQL 远端不需要工作区 `dataFile`；本地 `query_local!` 仍使用独立的内存 SQLite
 - 模型在 UQL 方言下于检查期拒绝远端 `pivot`、地区时间桶、年／季／周时间桶和二进制文本排序（`in_subnet`），诊断指明 UQL 原因
 
 可用 IC 模型与 IC 数据运行 `node tests/uql-integration.ts /path/to/ic.wasm /path/to/ic.sqlite`：同一模型分别以 SQLite 与 UQL 方言执行 `tests/fixtures/uql` 的稿件，UQL 由测试内的 SQLite 参考执行器产出，两种方言的 `dataDocument` 必须一致，fail-closed 稿件按期望表拒绝。参考执行器只用于对照，不是引擎实现。
 
-`take` 的取数和精确计数共享一个只读 PostgreSQL 快照。本地 `query!` 使用独立的内存 SQLite。可将 `DARI_TEST_POSTGRES` 指向独立的空 PostgreSQL 数据库，运行 `node tests/postgres-integration.ts /path/to/ic.wasm`，用小型夹具和 SQLite 对照执行。
+`take` 的取数和精确计数共享一个只读 PostgreSQL 快照。本地 `query_local!` 使用独立的内存 SQLite。可将 `DARI_TEST_POSTGRES` 指向独立的空 PostgreSQL 数据库，运行 `node tests/postgres-integration.ts /path/to/ic.wasm`，用小型夹具和 SQLite 对照执行。
 
 DSH 为每个模型实例顺序处理校验和计划生成。提交按工作区与会话顺序执行，取数和后处理由空闲的执行线程接手。SQLite 来源连接以只读方式打开。插件配置 `dari.maxConcurrentExecutions` 控制同时执行的提交数，取值为 1 至 100。SQLite 默认使用最多 4 个执行线程，并受可用 CPU 数限制。PostgreSQL 默认使用 8 个执行线程，每个活跃提交最多占用一个数据库连接。配置上限时应计入数据源的连接配额和本机资源。
 

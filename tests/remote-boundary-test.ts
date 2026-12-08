@@ -35,26 +35,26 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
  const f=fixture([sample('Z',null),sample('A'),sample('M')]);
  try {
   const direct=f.run(remote(3)+answer('Table(data=raw)'));assert.equal(f.trace.calls,1);assert.equal(f.trace.imports,0);assert.equal(f.trace.sql.length,0);assert.deepEqual(direct.values.raw[0],{id:'Z',rate:0.12,phase:'Up',active:true,clock:'2026-11-16T00:00:00.000Z',epoch:1794787200000,n:null});
-  const result=f.run(remote(3)+`data top=query! {from(raw).as!(r) |> project({id:r.id,rate:r.rate,phase:r.phase,active:r.active,clock:r.clock,epoch:r.epoch,n:r.n}).as!(out) |> top(2)};data other=query! {from(raw).as!(r) |> project({id:r.id}).as!(out) |> top(1)};`+answer('Table(data=raw),Table(data=top),Table(data=other)'));
+  const result=f.run(remote(3)+`data top=query_local! {from(raw).as!(r) |> project({id:r.id,rate:r.rate,phase:r.phase,active:r.active,clock:r.clock,epoch:r.epoch,n:r.n}).as!(out) |> top(2)};data other=query_local! {from(raw).as!(r) |> project({id:r.id}).as!(out) |> top(1)};`+answer('Table(data=raw),Table(data=top),Table(data=other)'));
   assert.equal(f.trace.calls,2);assert.equal(f.trace.imports,1);assert.equal(f.trace.drops,1);assert.deepEqual(result.values.top,[result.values.raw[0],result.values.raw[1]]);assert.deepEqual(result.values.other,[{id:'Z'}]);f.clean();
   const before=f.trace.calls;f.run(remote(500)+answer('"unused"'));assert.equal(f.trace.calls,before);f.clean();
  }finally{f.db.close();}
 }
 {
- const f=fixture([]);try{const r=f.run(remote(3)+`data rows=query! {from(raw).as!(a) |> project({id:a.id}).as!(r) |> top(2)};`+answer('Table(data=rows,spec={allow_no_data:True})'));assert.deepEqual(r.values.rows,[]);assert.equal(f.trace.imports,1);f.clean();}finally{f.db.close();}
+ const f=fixture([]);try{const r=f.run(remote(3)+`data rows=query_local! {from(raw).as!(a) |> project({id:a.id}).as!(r) |> top(2)};`+answer('Table(data=rows)'));assert.deepEqual(r.values.rows,[]);assert.equal(f.trace.imports,1);f.clean();}finally{f.db.close();}
 }
 {
  const f=fixture(Array.from({length:500},(_,i)=>sample(String(i))));try{
   assert.throws(()=>check(remote(501)+answer('"unused"'),f.model),/500|bound/);
   assert.throws(()=>check(remote(500)+answer('Table(data=raw)'),f.model),/Table input data \(raw\).*110[\s\S]*已证明至多 500 行[\s\S]*调整远端节点 raw/);
   assert.equal(check(remote(50)+answer('Table(data=raw)'),f.model).bindings.get('raw')?.result?.maxRows,50);
-  const r=f.run(remote(500)+`data rows=query! {from(raw).as!(r) |> project({id:r.id}).as!(out) |> top(110)};`+answer('Table(data=rows)'));assert.equal(r.values.rows.length,110);assert.equal(f.trace.calls,1);assert.equal(f.trace.imports,1);f.clean();
-  assert.throws(()=>f.run(remote(499)+`data rows=query! {from(raw).as!(r) |> project({id:r.id}).as!(out) |> top(1)};`+answer('Table(data=rows)')),/exceeds published row bound/);assert.equal(f.trace.imports,1);f.clean();
+  const r=f.run(remote(500)+`data rows=query_local! {from(raw).as!(r) |> project({id:r.id}).as!(out) |> top(110)};`+answer('Table(data=rows)'));assert.equal(r.values.rows.length,110);assert.equal(f.trace.calls,1);assert.equal(f.trace.imports,1);f.clean();
+  assert.throws(()=>f.run(remote(499)+`data rows=query_local! {from(raw).as!(r) |> project({id:r.id}).as!(out) |> top(1)};`+answer('Table(data=rows)')),/exceeds published row bound/);assert.equal(f.trace.imports,1);f.clean();
  }finally{f.db.close();}
 }
 {
  const f=fixture([sample('a')]);try{
-  const source=remote(1)+`data rows=query! {from(raw).as!(r) |> project({id:r.id}).as!(out) |> top(1)};`+answer('Table(data=rows)');
+  const source=remote(1)+`data rows=query_local! {from(raw).as!(r) |> project({id:r.id}).as!(out) |> top(1)};`+answer('Table(data=rows)');
   const broken={...f.local,query(){throw Error('forced local failure');}};assert.throws(()=>resolve(check(source,f.model),broken,{},{model:f.model}),/forced local failure/);assert.equal(f.trace.drops,1);f.clean();
   const invalid={...f.model,execute(...args:Parameters<typeof f.model.execute>){const r=f.model.execute(...args);r.rows[0].epoch='wrong';return r;}};assert.throws(()=>resolve(check(source,invalid),f.local,{},{model:invalid}),/EpochMillis|Value violates/);assert.equal(f.trace.imports,1);f.clean();
   const single=remote(1,'id:a.id').replace('top(1)','take_opt()')+answer('if let Some(row)=raw [UseValue(ref=row.id)] else ["empty"]');assert.match(f.run(single).answer,/a/);assert.equal(f.trace.imports,1);
@@ -72,7 +72,7 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
    assert.doesNotMatch(error.message,/@block\//);
    return true;
   });
-  const source=remote(3,'id:a.id')+`data rows=query! {let a=from(raw);let b=from(raw);a |> join(b,a.id==b.id) |> project({id:a.id}).as!(r) |> order_by(asc(r.id)) |> top(3)};`+answer('Table(data=rows)');assert.deepEqual(f.run(source).values.rows,[{id:'a'}]);assert.equal(f.trace.calls,1);assert.equal(f.trace.imports,1);f.clean();
+  const source=remote(3,'id:a.id')+`data rows=query_local! {let a=from(raw);let b=from(raw);a |> join(b,a.id==b.id) |> project({id:a.id}).as!(r) |> order_by(asc(r.id)) |> top(3)};`+answer('Table(data=rows)');assert.deepEqual(f.run(source).values.rows,[{id:'a'}]);assert.equal(f.trace.calls,1);assert.equal(f.trace.imports,1);f.clean();
  }finally{f.db.close();}
 }
 console.log('Remote boundary: opaque non-SQL execution, lazy imports, shared caches, ordering, codecs, empty results, cleanup and independent 500/110 bounds passed');
@@ -93,18 +93,18 @@ console.log('Remote boundary: opaque non-SQL execution, lazy imports, shared cac
    if(sums&&!acceptsSum)throw Error('Unsupported backend sum');
    return {...shape,maxRows:sums?1:shape.maxRows??bound,hasTotal:true};
   };
-  const localSum='data summed=query! {from(raw).as!(r) |> project({total:sum(r.n)})};'+answer('Table(data=summed)');
+  const localSum='data summed=query_local! {from(raw).as!(r) |> project({total:sum(r.n)})};'+answer('Table(data=summed)');
   const top=remote(3,'n:a.n').replace('asc(r.id)','asc(r.n)');
-  const take=top.replace('top(3)','take(3)');
+  const take=top.replace('top(3)','truncate(3)');
   const full=top.replace(' |> top(3)','');
   const warning=(source:string)=>check(source,model).warnings.some(item=>item.code==='remote-take-incomplete');
   assert.equal(warning(take+localSum),true);
   assert.equal(warning(top+localSum),false);
-  const filtered='data selected=query! {from(raw).as!(r) |> filter(unwrap_or!(r.n > 0, False))};'+answer('Table(data=selected)');
+  const filtered='data selected=query_local! {from(raw).as!(r) |> filter(unwrap_or!(r.n > 0, False))};'+answer('Table(data=selected)');
   assert.equal(warning(take+filtered),true);
-  const joined='data selected=query! {let a=from(raw); let b=from(raw); a |> left_join(b,unwrap_or!(a.n == b.n, False)) |> project({n:a.n}).as!(out) |> order_by(asc(out.n)) |> top(3)};'+answer('Table(data=selected)');
+  const joined='data selected=query_local! {let a=from(raw); let b=from(raw); a |> left_join(b,unwrap_or!(a.n == b.n, False)) |> project({n:a.n}).as!(out) |> order_by(asc(out.n)) |> top(3)};'+answer('Table(data=selected)');
   assert.equal(warning(top+joined),true);
-  const ranked='data ranked=query! {from(raw).as!(r) |> distinct()};'+answer('Table(data=ranked)');
+  const ranked='data ranked=query_local! {from(raw).as!(r) |> distinct()};'+answer('Table(data=ranked)');
   assert.equal(warning(take+ranked),true);
   bound=3;
   assert.throws(()=>check(take+localSum,model),/remote-aggregate-required|demo::Device::total/);
@@ -141,6 +141,8 @@ console.log('Remote boundary: opaque non-SQL execution, lazy imports, shared cac
   assert.deepEqual(f.run(source).values.rows,[{id:'A'},{id:'B'}]);
   assert.equal(f.trace.calls,1);
   assert.equal(f.trace.imports,0);
+  const withDistinct=source.replace('merged |> order_by','merged |> distinct() |> order_by');
+  assert.throws(()=>check(withDistinct,f.model),/远端 union_all 后暂不支持 distinct/);
   assert.throws(()=>check(source.replace('cast_as(demo::DeviceBase)','cast_as(demo::Missing)'),f.model),/Unknown published cast target/);
  }finally{f.db.close();}
 }

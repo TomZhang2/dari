@@ -7,7 +7,10 @@ const {model}=createFixtureModel();
 const refusal='dimension is not authorized for grouping';
 function rejected(source:string,message:string,expression?:string){
  const span=expression?new SourceOffsets(source).toBytes(source.indexOf(expression),source.indexOf(expression)+expression.length):undefined;
- const checker={...model,check_type(){throw new ModelCheckFailure([{message,locs:span?[{source:'<input>',start:{offset:span.start},end:{offset:span.end}}]:[]}]);}};
+ const checker={...model,relations:{...model.relations,'demo::Peer':{
+  kind:'relation' as const,id:'peer',symbol:'demo::Peer',from:'demo::DeviceKpi',to:'demo::DeviceKpi',
+  fromCardinality:'One' as const,toCardinality:'Many0' as const
+ }},check_type(){throw new ModelCheckFailure([{message,locs:span?[{source:'<input>',start:{offset:span.start},end:{offset:span.end}}]:[]}]);}};
  const result=analyze(source,checker);
  assert.equal(result.diagnostics.length,1);
  return result.diagnostics[0];
@@ -31,6 +34,18 @@ assert(!parameter.suggestion!.includes('a.name'));
 assert.equal(parameter.at,optional.indexOf('a.tenant_id'));
 const bool=rejected(optional,'Predicate requires Bool; got Option(Bool)','a.tenant_id == picked');
 assert.equal(bool.code,'model-optional-predicate');assert.match(bool.reason!,/可空参数/);
+const peerPredicate='b.tenant_id == request.picked';
+const exists=optional.replace('data picked:Option(demo::TenantId)=None;', 'data request:Schema({picked:Option(demo::TenantId)})=input();').replace(
+ 'let filtered=a |> filter(a.name == "A") |> filter(a.tenant_id == picked)',
+ 'let b=from(demo::DeviceKpi);let filtered=a |> exists(demo::Peer, a, b, b.tenant_id == request.picked) |> filter(unwrap_or!(a.tenant_id == request.picked, False))'
+);
+for(const location of [peerPredicate,undefined]){
+ const diagnostic=rejected(exists,'Predicate requires Bool; got Option(Bool)',location);
+ assert.equal(diagnostic.expression,peerPredicate,JSON.stringify(diagnostic));
+ assert.equal(diagnostic.at,exists.indexOf(peerPredicate));
+ assert.match(diagnostic.suggestion!,/unwrap_or!\(b.tenant_id == request\.picked, False\)/);
+ assert(!diagnostic.suggestion!.includes('a.tenant_id'));
+}
 const compound=optional.replace('data picked:Option(demo::TenantId)=None;', 'data request:Schema({picked:Option(demo::TenantId)})=input();').replace('filter(a.name == "A") |> ', '').replace('filter(a.tenant_id == picked)', 'filter(a.tenant_id == request.picked || a.tenant_id != request.picked)');
 const compoundDiagnostic=rejected(compound,'Predicate requires Bool; got Option(Bool)','a.tenant_id == request.picked');
 assert.equal(compoundDiagnostic.expression,'a.tenant_id == request.picked || a.tenant_id != request.picked');
@@ -39,7 +54,7 @@ assert.match(compoundDiagnostic.suggestion!,/unwrap_or!\(a.tenant_id == request\
 // Context diagnoses discriminate Table from an already optional row.
 const table=analyze('data rows=table([{n:1}]);data picked=take_opt(rows);answer tree! {Answer []};').diagnostics[0];
 assert.equal(table.code,'plan-operator-context');assert.match(table.suggestion!,/from\(rows\)/);
-const row=analyze('data input=table([{n:1}]);data rows=query! {from(input) |> take_opt()};data picked=take_opt(rows);answer tree! {Answer []};').diagnostics[0];
+const row=analyze('data input=table([{n:1}]);data rows=query_local! {from(input) |> take_opt()};data picked=take_opt(rows);answer tree! {Answer []};').diagnostics[0];
 assert.equal(row.code,'plan-operator-context');assert.match(row.reason!,/已经是可选单行/);assert.match(row.suggestion!,/map_opt\(rows, \$\.field\)/);
 assert.throws(()=>check('data picked=take_opt();answer tree! {Answer []};'),/requires a query pipeline context/);
 console.log('Model repairs: located grouping guidance, stable identity versus reference, explicit nullable comparison and plan-context suggestions passed');

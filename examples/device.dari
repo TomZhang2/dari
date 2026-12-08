@@ -11,7 +11,7 @@ data readings = query_remote! {
       |> top(5)
 };
 
-data highest = query! {
+data highest = query_local! {
     let a = from(readings);
     let projected = a |> project({cpu: a.cpu});
     projected

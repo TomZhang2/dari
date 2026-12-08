@@ -483,7 +483,6 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
    const {index,columns,values}=pivot;
    const rows:SqlRow[]=binding(ref('data'));
    const spec=presentationSpec(n);
-   if(!rows.length&&spec.allow_no_data===false)throw Error('Table has no data; set allow_no_data:True when an empty result is acceptable');
    const fields=input.result!.element.fields!;
    const keys=pivotLabels(rows,columns,index);
    const byIndex=new Map<string,{axis:unknown;cells:Map<string,unknown>}>();
@@ -541,7 +540,6 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   const field=(key:string)=>{const projection=a[key],contract=projection.checkedType,row=p.bindings.get(ref('data'))!.result!.element;if(contract?.kind!=='projection'||!same(contract.input,row)||!same(contract.output,projectionType(row,projection.path)))throw Error('Field projection does not match its checked row contract');return projection.path.join('.');};
   if(n.name==='Table'){
    const spec=presentationSpec(n),fields=n.checkedFields,rows=binding(ref('data')),columns=spec.columns??Object.keys(fields),labels=spec.labels??{};
-   if(!rows.length&&spec.allow_no_data===false)throw Error('Table has no data; set allow_no_data:True when an empty result is acceptable');
    const cell=(row:SqlRow,key:string)=>{
     const mapping=Object.hasOwn(spec.value_labels??{},key)?spec.value_labels[key]:undefined;
     const input=Object.hasOwn(row,key)?row[key]:readProjection(row,key.split('.'));

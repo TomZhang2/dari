@@ -6,7 +6,7 @@ import {formatType,renderDataHover,renderHover,renderTypeHover,trimText,type Hov
 
 type Entry={name:string;at:number;end:number;visible:number;scope:number;scopeEnd:number;kind:string};
 type Document={uri:string;text:string;version:number;program?:Program;entries:Entry[]};
-const keywords=['data','type','report','answer','let','query!','query_remote!','tree!','context!','do','if','else','Some','None','True','False'];
+const keywords=['data','type','report','answer','let','query_local!','query_remote!','tree!','context!','do','if','else','Some','None','True','False'];
 const functions=['from','cast_as','project','filter','group_by','group_by_identity','order_by','asc','desc','top','take','take_opt','connect','exists','pair','join','left_join','semi_join','anti_join','union','union_all','intersect','except','distinct','top_per','count','count_distinct','sum','avg','min','max','lookup!','unwrap_or!','not_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference','round','concat','case_when','contains','not_contains','starts_with','ends_with','in_subnet','not_in_subnet','to_datetime_utc','to_epoch_millis','to_datetime_tz','utc_bucket','calendar_bucket','date_of','month_of','year_of','day_of','week_of','date_range','at_zone'];
 const typeConstructors:Record<string,string>={Schema:'Schema({field: Type, ...})：具名记录类型',Table:'Table(Schema({...}))：表类型',Option:'Option(T)：可空标量或可选行类型'};
 const components=Object.keys(builtinComponents);
@@ -17,7 +17,7 @@ function entries(source:string):Entry[]{
  for(let i=0;i<tokens.length;i++){
   const t=tokens[i],next=tokens[i+1];
   if(t.text==='{'){
-   const isScope=tokens[i-1]?.text==='do'||tokens[i-1]?.text==='!'&&['query','query_remote'].includes(tokens[i-2]?.text);
+   const isScope=tokens[i-1]?.text==='do'||tokens[i-1]?.text==='!'&&['query_remote','query_local'].includes(tokens[i-2]?.text);
    if(isScope){scopes.push({start:t.at,end:source.length});stack.push(scopes.length-1);braces.push(scopes.length-1);}else braces.push(-1);
   }else if(t.text==='}'){
    const scope=braces.pop();if(scope!==undefined&&scope>=0){scopes[scope].end=t.at;stack.pop();}

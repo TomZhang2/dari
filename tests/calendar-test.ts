@@ -51,12 +51,12 @@ assert.throws(()=>evaluate('at_zone(calendar_period(LocalDate("2011-12-30"),Cale
 for(const expr of ['date_of(42,TimeZone("UTC"))','date_of(EpochMillis(0),"UTC")','calendar_period(LocalDate("2026-01-01"),"month")','at_zone({start:LocalDate("2026-01-01"),end:LocalDate("2026-01-02")},TimeZone("UTC"))'])assert.throws(()=>check(`data x=${expr};answer tree! {Answer []};`),/requires/);
 // Existing text containment and table emptiness retain their separate typed contracts.
 assert.equal(evaluate('contains("abc","b")'),'true');
-assert.throws(()=>check('data t=table([{x:1}]);data r=query! {let a=from(t);a |> project({x:calendar_floor(LocalDate("2026-01-01"),CalendarUnit::Month)})};answer tree! {Answer []};'),/top-level data\/do/);
+assert.throws(()=>check('data t=table([{x:1}]);data r=query_local! {let a=from(t);a |> project({x:calendar_floor(LocalDate("2026-01-01"),CalendarUnit::Month)})};answer tree! {Answer []};'),/top-level data\/do/);
 const example=check(readFileSync(new URL('../examples/calendar.dari',import.meta.url),'utf8'),undefined,{contextType:{kind:'schema',fields:{epochMillis:{kind:'scalar',name:'EpochMillis'},timeZone:{kind:'scalar',name:'String'}}}});
 assert.match(resolve(example,sqlite(db),{}, {context:{epochMillis:Date.parse('2026-11-12T00:00:00Z'),timeZone:'Asia/Shanghai'}}).answer,/2026-02-01/);
 const bounded=check(`data w=at_zone(calendar_period(LocalDate("2026-02-01"),CalendarUnit::Month),TimeZone("UTC"));
 data t=table([{ts:EpochMillis(1769904000000)},{ts:EpochMillis(1772323200000)}]);
-data rows=query! {let a=from(t);let selected=a |> filter(a.ts>=w.start && a.ts<w.end) |> project({ts:a.ts});selected |> order_by(asc(selected.ts)) |> top(5)};
+data rows=query_local! {let a=from(t);let selected=a |> filter(a.ts>=w.start && a.ts<w.end) |> project({ts:a.ts});selected |> order_by(asc(selected.ts)) |> top(5)};
 answer tree! {Answer [Table(data =rows)]};`);
 assert.equal(resolve(bounded,sqlite(db)).values.rows.length,1);
 db.close();

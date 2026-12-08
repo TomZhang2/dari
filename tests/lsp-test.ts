@@ -14,7 +14,7 @@ open('data a=missing;data b=other;answer tree! {Answer []};');assert.equal(notif
 const text='data a=42;data b=a+1;answer tree! {Answer [UseValue(ref=b)]};';
 assert.match(ask('hover',text,text.indexOf('a+1')).contents.value,/Int/);
 assert.equal(ask('definition',text,text.indexOf('a+1')).range.start.character,5);
-const local='data samples=table([{name:"a",value:1}]);data rows=query! {let a=from(samples);let result=a |> project({name:a.name,value:a.value});result |> order_by(asc(result.name)) |> top(1)};answer tree! {Answer [Table(data=rows)]};';
+const local='data samples=table([{name:"a",value:1}]);data rows=query_local! {let a=from(samples);let result=a |> project({name:a.name,value:a.value});result |> order_by(asc(result.name)) |> top(1)};answer tree! {Answer [Table(data=rows)]};';
 assert.equal(ask('definition',local,local.indexOf('a.name')).range.start.character,local.indexOf('a=from'));
 const complete=local.replace('a.name','a.');
 const items=ask('completion',complete,complete.indexOf('a.')+2).items;
@@ -42,7 +42,7 @@ for(const [name,offset,pattern] of [
 ] as const){const hover=ask('hover',local,offset);assert(hover,`${name} hover missing at ${offset}`);assert.match(hover.contents.value,pattern);}
 const block='data x=do {let n=1;let m=n+1;m};answer tree! {Answer [UseValue(ref=x)]};';
 assert.match(ask('hover',block,block.indexOf('n=1')).contents.value,/data n: Int/);
-const shadow='data input=table([{id:1}]);data rows=query! {let r=from(input);let r=r |> project({label:"A"});r |> order_by(asc(r.label)) |> top(1)};answer tree! {Answer []};';
+const shadow='data input=table([{id:1}]);data rows=query_local! {let r=from(input);let r=r |> project({label:"A"});r |> order_by(asc(r.label)) |> top(1)};answer tree! {Answer []};';
 assert.match(ask('hover',shadow,shadow.indexOf('r=from')).contents.value,/id: Int/);
 assert.match(ask('hover',shadow,shadow.indexOf('r=r')).contents.value,/label: String/);
 const alias=local.replace('let a=from(samples);','let unused=from(samples).as!(a);');

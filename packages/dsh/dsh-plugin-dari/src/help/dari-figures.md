@@ -30,7 +30,7 @@
 
 显式长表序列、Heatmap 和 RadarChart 按类别与序列坐标对齐，每个坐标须唯一；重复坐标报错，由输入计划明确聚合或补充身份。Sankey 和 NetworkGraph 逐行保留平行边，NetworkGraph 节点 id 须唯一。Histogram 的分桶计数、BoxPlot 的分布统计和显式堆叠按组件声明计算；除此之外，渲染层不自动聚合、去重、覆盖或挑选输入行。
 
-四种柱条图的 value_min 可设置轴基线，例如 99.0；条/柱上的标注仍是原始数值。图表和 Table 默认接受空结果并显示“无数据”，Table 保留表头。业务要求结果非空时，设置 `allow_no_data: False`。表格 labels 例如 {label:"类别",value:"数值"}，columns 决定列顺序，例如 [$.label,$.value]，也接受字符串列名。SVG 内嵌最终图表输入的 CSV 和 spec，报告保留这些信息。
+四种柱条图的 value_min 可设置轴基线，例如 99.0；条/柱上的标注仍是原始数值。图表和 Table 接受空结果并显示“无数据”，Table 保留表头。表格 labels 例如 {label:"类别",value:"数值"}，columns 决定列顺序，例如 [$.label,$.value]，也接受字符串列名。SVG 内嵌最终图表输入的 CSV 和 spec，报告保留这些信息。
 
 表格单元格、分类轴、饼图扇区和系列图例可以使用 `spec.value_labels`。例如 `value_labels: {cls: $.cls.lookup!(class_labels).unwrap_or!("其他")}`。分类和系列按原始值对齐，同名标签可以同时显示。
 
@@ -105,7 +105,7 @@ LineChart(data = daily, spec = {
 
 不同业务类型可以共用展示单位一致的数值轴，无需转成长表或剥离类型。各列按自身 presentation 转换到展示尺度，例如 Ratio 与 Percent 都显示为百分比；空值默认断开折线，可用 connect_nulls:True 连线。宽表多序列共用一个数值轴，不能同时声明 second。
 
-多张结果表先通过 query! 中的 join 按共同键（如周期）对齐，再 project 成宽表；不能按行位置配对。单次 query_remote! 能投影出各指标时直接使用该宽表。类别分组使用 GroupedBarChart 或 StackedBarChart 的 series:$.group、value:$.value 长表形式。
+多张结果表先通过 query_local! 中的 join 按共同键（如周期）对齐，再 project 成宽表；不能按行位置配对。单次 query_remote! 能投影出各指标时直接使用该宽表。类别分组使用 GroupedBarChart 或 StackedBarChart 的 series:$.group、value:$.value 长表形式。
 
 ## 类型与显示精度
 
@@ -139,4 +139,6 @@ answer tree! { Answer [
 
 LineChart / AreaChart 从字段类型推导横轴：三种时刻类型为连续时间轴，LocalDate / String 为类别轴，普通数值为数值轴。需要显式选择时使用 x_axis: Axis::Time / Category / Value；Time 要求时刻类型，Value 要求数值。轴标签、axis pointer、tooltip 与交付数据采用同一时间格式；原始输入仍保留在 SVG 元数据。DateTimeTz 连续轴包含不同地区时必须显式指定统一 time_zone。显式长表多序列的类别轴格式若把不同瞬时值压成同一标签会报错，避免坐标歧义；单序列与宽表多序列仍逐行保留重复标签。
 
-`date_of(instant, zone)` 计算 LocalDate；单参数 `date_of(zoned)` 要求 DateTimeTz，使用其自带地区。date_of 与日期区间运算用于前序 data/do；行级日历聚合在 query! / query_remote! 使用 calendar_bucket。地区分桶键保持 DateTimeUtc，表格或图表通过 formats 显示对应地区的日期；无需把分组键降成 String。地区日可能为 23 / 25 小时，不能用固定 86400000 毫秒代替日历日期推进。
+`date_of(instant, zone)` 计算 LocalDate；单参数 `date_of(zoned)` 要求 DateTimeTz，使用其自带地区。date_of 与日期区间运算用于前序 data/do；行级日历聚合在 query_local! / query_remote! 使用 calendar_bucket。地区分桶键保持 DateTimeUtc，表格或图表通过 formats 显示对应地区的日期；无需把分组键降成 String。地区日可能为 23 / 25 小时，不能用固定 86400000 毫秒代替日历日期推进。
+
+用 `pivot` 按窗口度量选线时，可写 `rank_columns: [desc(window_measure($.rate)), asc($.key)]`。将 `rate` 和 `key` 换成投影的度量和序列键，`max_columns` 指定保留的序列数。数据库按完整窗口计算同一度量的排名，并返回入选序列各时间桶的值。

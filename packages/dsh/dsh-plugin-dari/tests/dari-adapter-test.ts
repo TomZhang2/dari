@@ -26,7 +26,7 @@ try{
  data rows = query_remote! {let a = from(ic::NETWORK_DEVICE_KPI);let output = a |> group_by_identity(a)
  |> project({device:a.device_kpi_res_id,cpu:a.cpu_usage}); output |> order_by(desc(output.cpu)) |> top(5)};
 
- data local=query! {from(rows).as!(r) |> project({device:r.device,cpu:r.cpu}).as!(out) |> top(5)};
+ data local=query_local! {from(rows).as!(r) |> project({device:r.device,cpu:r.cpu}).as!(out) |> top(5)};
  report report = tree! {Report [h1 ["CPU"],Table(data = rows),BarChart(data = rows, spec = {category:$.device,value:$.cpu})]};
  answer tree! {Answer [UseValue(ref = ctx.time_zone),Table(data = local),UseReport(ref = report),BarChart(data = rows, spec = {category:$.device,value:$.cpu})]};`);
  const checked:any=await call('dari_check',{src_path:'test.dari'});assert.match(checked.text,/Succeed/);
@@ -50,10 +50,10 @@ try{
   assert.match(error.message,/CheckFailed\n-----------/);assert.match(error.message,/Unknown binding missing/);assert.match(error.message,/Unknown binding absent/);assert.match(error.message,/Node attributes use/);assert.match(error.message,/修复建议/);assert(!error.message.includes('Unknown binding bad'));return true;
  });
  assert.equal(saved.size,beforeFiles);assert.equal(messages.length,beforeMessages);
- writeFileSync(join(root,'empty.dari'),'data rows:Table(Schema({label:String,n:Int}))=table([]);answer tree! {Answer [BarChart(data = rows, spec = {allow_no_data:False,category:$.label,value:$.n})]};');
+ writeFileSync(join(root,'empty.dari'),'data rows:Table(Schema({label:String,n:Int}))=table([]);answer tree! {Answer [BarChart(data = rows, spec = {category:$.label,value:$.n})]};');
  await call('dari_check',{src_path:'empty.dari'});
- await assert.rejects(()=>call('dari_submit',{src_path:'empty.dari'}),/SubmitFailed\n------------/);
- assert.equal(saved.size,beforeFiles);assert.equal(messages.length,beforeMessages);
+ await call('dari_submit',{src_path:'empty.dari'});
+ assert.equal(messages.length,beforeMessages+1);
  await assert.rejects(()=>call('dari_check',{src_path:'../escape.dari'}));
  console.log('DARI adapter: symbols, real database, type proof, attachments, answer delivery and diagnostics passed');
 }finally{runtime.dispose();rmSync(root,{recursive:true,force:true});}

@@ -8,7 +8,7 @@ db.exec("CREATE TABLE data(id INTEGER, score REAL); INSERT INTO data VALUES(1,10
 const compile=(steps:string)=>check(`
 type Row = Schema({id:Int, score:Float});
 data src: Table(Row) = source("data");
-data rows = query! { let a = from(src); a ${steps} };
+data rows = query_local! { let a = from(src); a ${steps} };
 answer tree! { Answer [Table(data = rows)] };
 `,undefined,{allowTestSources:true});
 const run=(steps:string)=>resolve(compile(steps),sqlite(db)).values.rows;

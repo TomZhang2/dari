@@ -3,7 +3,7 @@ import {helpFiles,manualPrompt,PRELOADED_MANUALS} from '../src/help-files.ts';
 assert.deepEqual([...PRELOADED_MANUALS],['dari://help/workflow.md','dari://help/dari.md','dari://help/rules.md']);
 for(const key of PRELOADED_MANUALS)assert(manualPrompt.includes(helpFiles[key].trimEnd()));
 const language=helpFiles['dari://help/dari.md'];
-for(const word of ['query_remote!','query!','context!','lookup','group_by_identity'])assert(language.includes(word));
+for(const word of ['query_remote!','query_local!','context!','lookup','group_by_identity'])assert(language.includes(word));
 assert(!manualPrompt.includes('.darit'));
 assert(!language.includes('x =>'));
 const rules=helpFiles['dari://help/rules.md'];

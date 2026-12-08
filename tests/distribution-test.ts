@@ -20,6 +20,19 @@ try{
  assert.match(run([cli,'run',file,'--integration',integration,'--database',dbfile,'--inputs','{"request":{"floor":5}}']),/50/);
  const requests=[{id:1,method:'check',source:'answer tree! {Answer []};'},{id:2,method:'resolve',source:'data x=1;answer tree! {Answer [UseValue(ref=x)]};'}].map(v=>JSON.stringify(v)).join('\n')+'\n';
  const replies=run([cli,'serve','--database',dbfile],requests).trim().split('\n').map(v=>JSON.parse(v));assert(!replies[0].error);assert.equal(replies[1].result.answer,'*1*');
+ const local='data input=table([{n:1}]);data output=query_local! {from(input).as!(r) |> project({n:r.n})};answer tree! {Answer []};';
+ const policyRequests=[
+  {id:1,method:'check',source:local},
+  {id:2,method:'check',source:local,disableLocalQuery:true},
+  {id:3,method:'resolve',source:local,disableLocalQuery:true},
+  {id:4,method:'check',source:'data n=1+2;answer tree! {Answer [UseValue(ref=n)]};',disableLocalQuery:true},
+  {id:5,method:'resolve',source:local},
+ ];
+ const policyReplies=run([cli,'serve'],policyRequests.map(v=>JSON.stringify(v)).join('\n')+'\n').trim().split('\n').map(v=>JSON.parse(v));
+ assert.equal(policyReplies[0].result.types.find((item:any)=>item.name==='output').type,'Table(Schema({n: Int}))');
+ for(const reply of policyReplies.slice(1,3))assert.match(reply.error,/query_local! is disabled in this workspace/);
+ assert.ok(policyReplies[3].result);
+ assert.ok(policyReplies[4].result);
  const frame=(v:any)=>{const b=JSON.stringify(v);return 'Content-Length: '+Buffer.byteLength(b)+'\r\n\r\n'+b;};
  const messages=[{jsonrpc:'2.0',id:1,method:'initialize',params:{}},{jsonrpc:'2.0',id:2,method:'shutdown'},{jsonrpc:'2.0',method:'exit'}].map(frame).join('');
  assert.match(run([cli,'lsp'],messages),/completionProvider/);

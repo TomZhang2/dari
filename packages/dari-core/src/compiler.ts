@@ -89,17 +89,17 @@ function modelPresence(root:number,pair:IntentType['pair'],steps:QueryOperation[
  return presence;
 }
 function mismatchDetails(wanted:Type,got:Type):FaultDetails {return got.kind==='option'&&same(wanted,got.inner!)?{code:'nullable-value',reason:'需要非空值，但表达式可能为空',suggestion:'若有业务默认值，用 unwrap_or!；若来自表字段且允许丢弃空值行，在 project 的字段最外层使用 not_none'}:{code:'type-mismatch',reason:'期望类型与表达式的业务类型或容器形态不一致',suggestion:'保留业务类型约束，核对输入契约和投影；不要只按底层存储类型强行转换'};}
-export function check(source:string,model?:ModelPort,options:{allowTestSources?:boolean;contextType?:Type;contextContractId?:string;host?:HostPort}={}):Program{
+export function check(source:string,model?:ModelPort,options:CheckOptions={}):Program{
  const diagnostics=new DiagnosticCollector();
  try{return checkProgram(source,model,options,diagnostics);}catch(e){if(e instanceof DiagnosticFailure)throw e;if(e instanceof Fault){diagnostics.report(faultDiagnostic(e,'syntax'));throw new DiagnosticFailure(source,diagnostics.list());}throw e;}
 }
-export type CheckOptions={allowTestSources?:boolean;contextType?:Type;contextContractId?:string;host?:HostPort};
+export type CheckOptions={disableLocalQuery?:boolean;allowTestSources?:boolean;contextType?:Type;contextContractId?:string;host?:HostPort};
 export function analyze(source:string,model?:ModelPort,options:CheckOptions={}):{program?:Program;diagnostics:import('./diagnostics.ts').Diagnostic[]}{
  const diagnostics=new DiagnosticCollector();
  try{return {program:checkProgram(source,model,options,diagnostics,true),diagnostics:diagnostics.list()};}
  catch(error){if(error instanceof Fault){diagnostics.report(faultDiagnostic(error,'syntax'));return {diagnostics:diagnostics.list()};}throw error;}
 }
-function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:boolean;contextType?:Type;contextContractId?:string;host?:HostPort}={},diagnostics=new DiagnosticCollector(),partial=false):Program{
+function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},diagnostics=new DiagnosticCollector(),partial=false):Program{
  const p:Program={treeNodes:[],references:[],types:new Map(Object.entries(builtinTypes)),bindings:new Map(),answer:'answer',source,warnings:[],model,modelContractId:model?.contractId,modelImplementationId:model?.implementationId,contextType:options.contextType,contextContractId:options.contextContractId,host:options.host};
  const failed=new Set<string>();let asset:string|undefined;
  const remoteInputs=new Map<string,{intent:IntentType;take?:Node;top?:Node;complete?:boolean}>();
@@ -299,11 +299,13 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     if(expr.kind==='binary'&&['&&','||'].includes(expr.op))return [...conditions(expr.left),...conditions(expr.right)];
     return [expr];
    }
-   const filters=intent.steps.flatMap(step=>step.kind==='filter'?[step.predicate]:[]);
-   const scoped=filters.filter(expr=>located(expr)||conditions(expr).some(located));
-   const candidates=(scoped.length?scoped:filters).flatMap(conditions)
+   const predicates=intent.steps.flatMap(step=>step.kind==='filter'||step.kind==='exists'?[step.predicate]:[]);
+   const scoped=predicates.filter(expr=>located(expr)||conditions(expr).some(located));
+   const nullable=(scoped.length?scoped:predicates).filter(expr=>nullableReasons(expr).length);
+   const candidates=nullable.flatMap(conditions)
     .map(expr=>({expr,reasons:nullableReasons(expr)})).filter(item=>item.reasons.length);
-   const predicate=scoped[0]??(filters.length===1?filters[0]:undefined);
+   const predicate=nullable.length===1?nullable[0]:scoped.length===1&&
+    !(scoped[0].kind==='call'&&scoped[0].name==='unwrap_or')?scoped[0]:undefined;
    const match=candidates.length===1?candidates[0]:undefined;
    const target=match?.expr??predicate;
    const node=target&&modelLocations.get(target);
@@ -319,7 +321,9 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     :'可空字段、可选关联或可空参数使比较结果为 Option(Bool)，筛选需要明确的 Bool';
    return new Fault(message,node?.sourceStart??node?.at??query.at,{
     end:node?.end,stage:'model',code:'model-optional-predicate',expression:target?hint(target):undefined,reason,
-    suggestion:'若空值应排除该行，将完整条件写为 unwrap_or!('+condition+', False)。若空值应保留该行，按业务口径选择 True'
+    suggestion:predicate
+     ?'若空值应排除该行，将完整条件写为 unwrap_or!('+condition+', False)。若空值应保留该行，按业务口径选择 True'
+     :'核对 filter 和 exists 的可空谓词，按业务口径为返回 Option(Bool) 的条件指定默认值。'
    });
   }
   const filterFailure=/filter parameter (?:business )?type does not match|dimension does not support (?:this filter operation|filtering)|authorized mapped equality/.test(message);
@@ -380,7 +384,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   if(/^union_all branch .*Schema mismatch/.test(message))return new Fault(message,focus?.start??query.at,{
    stage:'model',code:'union-schema',suggestion:'按诊断对齐各分支的投影列名、顺序和业务类型'
   });
-  if(/direct member reference/.test(message))for(const step of intent.steps)if(step.kind==='project'&&step.value.kind==='record')for(const expr of Object.values(step.value.fields))if(expr.kind!=='member')return new Fault(message,modelLocations.get(expr)?.at??query.at,{stage:'model',code:'model-projection',reason:'模型仅证明已发布成员及明确支持的时间转换、not_none 投影',suggestion:'query_remote! 投影需要的成员，后续 query! 处理派生表达式；保持聚合前后筛选口径不变'});
+  if(/direct member reference/.test(message))for(const step of intent.steps)if(step.kind==='project'&&step.value.kind==='record')for(const expr of Object.values(step.value.fields))if(expr.kind!=='member')return new Fault(message,modelLocations.get(expr)?.at??query.at,{stage:'model',code:'model-projection',reason:'模型仅证明已发布成员及明确支持的时间转换、not_none 投影',suggestion:'在 query_remote! 内使用已发布的维度、度量和支持的表达式。仅影响展示的转换放到图表字段映射'});
   return new Fault(message,query.at,{stage:'model',code:'model-capability',reason:'模型未能证明该查询满足已发布的领域能力',suggestion:'根据模型拒绝原因及 模型集成发布的符号与类型契约 契约修正；不要删除筛选、关系或业务类型以绕过校验'});
  }
  function finding(error:unknown){if(error instanceof DiagnosticFailure){for(const d of error.diagnostics)diagnostics.report(d);return;}if(error instanceof UpstreamTypeUnavailable)return;if(!(error instanceof Fault))throw error;diagnostics.report(faultDiagnostic(error,'type',asset));}
@@ -530,7 +534,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    if(n.name==='map_opt'){
     if(n.args.length!==2||n.args[1].k!=='projection')err(n,'map_opt requires an optional row and $.field');
     const input=infer(n.args[0],env,aggregate,groupKeys),projection=n.args[1];
-    if(input.kind!=='option'||input.inner?.kind!=='schema')err(n,'map_opt requires Option(Schema); got '+show(input),{code:'optional-row',reason:'map_opt 消费可选的单行结果，不消费表或普通标量',suggestion:'多行处理用 query!；若业务确实只需要一行，先按业务顺序 take_opt()，再用 $.field 选择字段'});
+    if(input.kind!=='option'||input.inner?.kind!=='schema')err(n,'map_opt requires Option(Schema); got '+show(input),{code:'optional-row',reason:'map_opt 消费可选的单行结果，不消费表或普通标量',suggestion:'若业务只需要一行，在原 query_remote! 中按业务顺序使用 take_opt()，再用 $.field 选择字段。若需要多行，保留表并按所需粒度在远端投影'});
     const field=checkedProjection(projection,input.inner!);
     return n.resolvedType=optional(field);
    }
@@ -575,13 +579,13 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     if(t.codec?.variants)err(n,'Use a static enum variant: '+n.name+'::Variant');
     else assign(n.args[0],t.inner!,env);return t;
    }
-   if(['take_opt','take','top','filter','project','order_by','group_by','group_by_identity','distinct','from','join','left_join','semi_join','anti_join','union','union_all','intersect','except'].includes(n.name)){
+   if(['take_opt','truncate','top','filter','project','order_by','group_by','group_by_identity','distinct','from','join','left_join','semi_join','anti_join','union','union_all','intersect','except'].includes(n.name)){
     const input=n.args[0],name=input?(input.end!==undefined?source.slice(input.sourceStart??input.at,input.end):expressionHint(input)??'prepared'):'prepared';
     if(n.name==='take_opt'&&input){
      const t=infer(input,env,aggregate,groupKeys);
      if(t.kind==='option'&&t.inner?.kind==='schema')err(n,'take_opt input is already an optional row',{code:'plan-operator-context',reason:name+': '+show(t)+' 已经是可选单行结果，无需再次取首行',suggestion:'直接引用 '+name+'；读取列用 map_opt('+name+', $.field)，或在 tree! 中用 if let Some(row) 解构'});
     }
-    err(n,n.name+' requires a query pipeline context',{code:'plan-operator-context',reason:n.name+' 是关系计划算子，不是顶层标量函数',suggestion:n.name==='take_opt'?'表结果写为 query! { let rows = from('+name+'); rows |> take_opt() }；若输入可能多于一行，先按任务口径 order_by，再 take_opt()':'在 query! 或 query_remote! 内按相应算子契约组合计划；顶层数据先通过 from(data) 引入，例如 query! { let rows = from(prepared); rows |> project({value:rows.value}) }'});
+    err(n,n.name+' requires a query pipeline context',{code:'plan-operator-context',reason:n.name+' 是关系计划算子，不是顶层标量函数',suggestion:n.name==='take_opt'?'表结果写为 query_local! { let rows = from('+name+'); rows |> take_opt() }；若输入可能多于一行，先按任务口径 order_by，再 take_opt()':'在 query_local! 或 query_remote! 内按相应算子契约组合计划；顶层数据先通过 from(data) 引入，例如 query_local! { let rows = from(prepared); rows |> project({value:rows.value}) }'});
    }
    err(n,'Unknown built-in '+n.name+'; arbitrary function execution is unavailable');
   }
@@ -702,7 +706,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     return node('group',input,{...input.result,maxRows,container:'grouped',ordering:[]},{keys});
    },
    project(input,step){
-    if(input.result.container==='option')err(step,'project requires Table(Schema), got Option(Schema)',{code:'table-required',reason:'take_opt() 已将表变为可选单行，不能再作为多行关系计划处理',suggestion:'若还需表处理，保留 take(n) 的 Table 结果；若要展示可选单行，使用 map_opt 或 tree! 中的 if let Some'});
+    if(input.result.container==='option')err(step,'project requires Table(Schema), got Option(Schema)',{code:'table-required',reason:'take_opt() 已将表变为可选单行，不能再作为多行关系计划处理',suggestion:'若还需表处理，保留 truncate(n) 的 Table 结果；若要展示可选单行，使用 map_opt 或 tree! 中的 if let Some'});
     if(step.args.length!==1)err(step,'project requires one expression');
     const expression=step.args[0],group=input.kind==='group'?input:undefined;
     const grouped=!!group||hasAggregate(expression)||expression.k==='object'&&expression.fields.some((f:Node)=>hasAggregate(f.value));
@@ -737,25 +741,25 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     }
     return node('order',input,{...input.result,ordering:step.args.map((t:Node)=>({key:'',direction:t.name}))},{terms:step.args});
    },
-   take(input,step){return take(input,step,false);},
+   truncate(input,step){return take(input,step,false);},
    top(input,step){return take(input,step,false);},
    take_opt(input,step){return take(input,step,true);}
   };
   function take(input:Plan,step:Node,opt:boolean):Plan{
    table(input,step);let count=1;
    if(opt){if(step.args.length)err(step,'take_opt accepts no arguments');}
-   else {const n=step.args[0];if(step.args.length!==1||n.k!=='literal'||!Number.isInteger(n.value)||n.value<1||n.value>MAX_RESULT_ROWS)err(step,'take requires a static integer 1..'+MAX_RESULT_ROWS);count=n.value;}
-   if(!input.result.ordering.length&&(input.result.maxRows===undefined||input.result.maxRows>1))err(step,(opt?'take_opt':'take')+' on multiple rows requires order_by',{code:'ordering-required',reason:'多行输入没有已证明的顺序，直接取前 N 行不能确定业务口径',suggestion:'按任务口径为当前具名计划选择排序字段，先 order_by 再 '+(opt?'take_opt()':'take(n)')+'；已有至多一行证明的输入无需排序'});
+   else {const n=step.args[0];if(step.args.length!==1||n.k!=='literal'||!Number.isInteger(n.value)||n.value<1||n.value>MAX_RESULT_ROWS)err(step,'truncate requires a static integer 1..'+MAX_RESULT_ROWS);count=n.value;}
+   if(!input.result.ordering.length&&(input.result.maxRows===undefined||input.result.maxRows>1))err(step,(opt?'take_opt':'take')+' on multiple rows requires order_by',{code:'ordering-required',reason:'多行输入没有已证明的顺序，直接取前 N 行不能确定业务口径',suggestion:'按任务口径为当前具名计划选择排序字段，先 order_by 再 '+(opt?'take_opt()':'truncate(n)')+'；已有至多一行证明的输入无需排序'});
    if(step.name==='top')warnRemoteSample(input,step);
-   return node('take',input,{...input.result,container:opt?'option':'table',maxRows:Math.min(input.result.maxRows??count,count)},{count,withTotal:step.name==='take'});
+   return node('take',input,{...input.result,container:opt?'option':'table',maxRows:Math.min(input.result.maxRows??count,count)},{count,withTotal:step.name==='truncate'});
   }
   const observe=(after:number)=>{for(const b of n.editorBindings??[])if(b.after===after){const type=plan.scope[b.path[0]]??plan.result.element;p.references.push({at:b.at,path:b.displayPath,type,rootType:type});}};
   observe(0);
   for(const [index,step] of n.steps.entries()){const rule=rules[step.name];if(!rule){err(step,'Unsupported plan operation '+step.name);}plan=rule(plan,step);observe(index+1);}
-  const countedStep=n.steps.find((step:Node)=>step.name==='take');
-  if(countedStep&&countedStep!==n.steps.at(-1))err(countedStep,'take must be the final query operation; use top for an intermediate ranking');
+  const countedStep=n.steps.find((step:Node)=>step.name==='truncate');
+  if(countedStep&&countedStep!==n.steps.at(-1))err(countedStep,'truncate must be the final query operation; use top for an intermediate ranking');
   if(plan.result.container==='grouped')err(n,'group_by requires project to define grouped output');
-  const localCalendar=(value:Node):void=>{if(value.calendarFunction)err(value,'Calendar range preparation belongs in a top-level data/do node; pass its scalar endpoints into query!/query_remote!');for(const item of Object.values(value)){if(Array.isArray(item)){for(const child of item)if(child&&typeof child==='object'&&'k'in child)localCalendar(child);}else if(item&&typeof item==='object'&&'k'in item)localCalendar(item as Node);}};
+  const localCalendar=(value:Node):void=>{if(value.calendarFunction)err(value,'Calendar range preparation belongs in a top-level data/do node; pass its scalar endpoints into query_local!/query_remote!');for(const item of Object.values(value)){if(Array.isArray(item)){for(const child of item)if(child&&typeof child==='object'&&'k'in child)localCalendar(child);}else if(item&&typeof item==='object'&&'k'in item)localCalendar(item as Node);}};
   localCalendar(n);
   return plan;
  }
@@ -887,7 +891,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    if(value.k==='unary')return {kind:'unary',op:value.op,value:expression(value.value)};
    if(value.k==='call'&&['difference','ratio','growth_rate','contains','not_contains','starts_with','ends_with','is_some','is_none','unwrap_or'].includes(value.name))return {kind:'call',name:value.name,args:value.args.map(expression)};
    function usesNode(v:Node):boolean{return v.k==='ref'&&aliases.has(v.path[0])||v.k==='call'&&v.args.some(usesNode)||v.k==='binary'&&(usesNode(v.left)||usesNode(v.right))||v.k==='unary'&&usesNode(v.value);}
-   if(usesNode(value))err(value,'Computed model expression '+(value.name==='unwrap_or'?'unwrap_or!':value.name??value.k)+' cannot be a query parameter; project supported members in query_remote!, then compute this expression in query!');
+   if(usesNode(value))err(value,'Computed model expression '+(value.name==='unwrap_or'?'unwrap_or!':value.name??value.k)+' cannot be a query parameter; use a published member or a supported remote expression. For display labels, project the source fields and use figure field mappings');
    const inferred=infer(value),base=present(inferred);
    const published=base.name&&sharedTypes[base.name]&&Object.values(model!.types??{}).find(t=>t.modelLogical&&same(t,base));
    const t=published?(inferred.kind==='option'?optional(published):published):inferred;
@@ -951,7 +955,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     const value=step.args[0];
     if(step.args.length!==1||value.k!=='ref'||value.path.length!==1||!aliases.has(value.path[0]))err(step,'group_by_identity requires a bound model node');
     steps.push({kind:'group_by_identity',node:aliases.get(value.path[0])!});
-   }else if(step.name==='top_per'){
+   }else if((step.name==='top_per'||step.name==='truncate_per')){
     if(pair||branches||steps.at(-1)?.kind!=='project')err(step,'Remote top_per requires a model projection immediately before it');
     const column=(value:Node)=>{
      const expr=expression(value);
@@ -966,7 +970,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
      if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,'top_per ordering requires asc/desc terms');
      return {direction:term.name==='desc'?'Desc' as const:'Asc' as const,column:column(term.args[0])};
     });
-    steps.push({kind:'top_per',keys,terms,count:count.value});
+    steps.push({kind:'top_per',keys,terms,count:count.value,countRows:step.name==='truncate_per'});
    }else if(step.name==='order_by'){
     if(!step.args.length)err(step,'order_by requires an ordering');
     const terms=step.args.map((term:Node)=>{
@@ -998,13 +1002,13 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
      const selects=(node:Node|undefined,field:string)=>node?.k==='projection'&&node.path.length===1&&node.path[0]===field;
      const metric=score?.args?.[0];
      if(rank.k!=='array'||rank.items.length!==2||score.k!=='call'||score.name!=='desc'||score.args.length!==1||
-      metric?.k!=='call'||metric.name!=='sum'||metric.args.length!==1||!selects(metric.args[0],values)||
+      metric?.k!=='call'||!['sum','window_measure'].includes(metric.name)||metric.args.length!==1||!selects(metric.args[0],values)||
       tie.k!=='call'||tie.name!=='asc'||tie.args.length!==1||!selects(tie.args[0],columns)){
-      err(rank,'Use rank_columns: [desc(sum($.'+values+')), asc($.'+columns+')] to select the top max_columns keys across the full window');
+      err(rank,'Use rank_columns: [desc(sum($.'+values+')), asc($.'+columns+')] or rank_columns: [desc(window_measure($.'+values+')), asc($.'+columns+')] to select the top max_columns keys across the full window');
      }
     }
     steps.push({kind:'pivot',options:{index,columns,values,max_rows:budget('max_rows'),max_columns:budget('max_columns'),
-     ...(rank?{rank_columns:'SumDescKeyAsc' as const}:{})}});
+     ...(rank?{rank_columns:rank.items[0].args[0].name==='window_measure'?'WindowMeasureDescKeyAsc' as const:'SumDescKeyAsc' as const}:{})}});
    }else if(step.name==='take_opt'){
     if(step.args.length)err(step,'take_opt accepts no arguments');
     steps.push({kind:'take_opt'});
@@ -1016,7 +1020,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     });
     if(step.args.length!==1||value.k!=='ref'||value.path.length!==2||value.path[0]!=='out'||!(steps.at(-1)?.kind==='project'||branches&&steps.length===0)||step!==n.steps.at(-1))err(step,'Remote count_distinct requires a projected column and must end the query');
     steps.push({kind:'count_distinct',column:value.path[1]});
-   }else if(step.name==='take'||step.name==='top'){
+   }else if(step.name==='truncate'||step.name==='top'){
     if(step.args.length!==1||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_RESULT_ROWS)err(step,step.name+' requires a static integer 1..500');
     steps.push({kind:'take',count:step.args[0].value});
    }else if(step.name==='group_by'){
@@ -1201,9 +1205,8 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    if(pivotTable.pivot.max_columns>MAX_PIVOT_TABLE_COLUMNS)err(attrs.data,'Pivot Table allows at most '+MAX_PIVOT_TABLE_COLUMNS+' data columns; set max_columns accordingly',{code:'presentation-bound'});
    const fields=pivotTable.type.inner!.fields!;
    const spec=attrs.spec?figureSpec(attrs.spec,fields,n,env):{};
-   for(const key of Object.keys(spec))if(!['title','allow_no_data'].includes(key))err(attrs.spec,'Pivot Table supports title and allow_no_data; its columns come from pivot');
+   for(const key of Object.keys(spec))if(!['title'].includes(key))err(attrs.spec,'Pivot Table supports title; its columns come from pivot');
    if(spec.title!==undefined&&typeof spec.title!=='string')err(attrs.spec,'Table title requires static text');
-   if(spec.allow_no_data!==undefined&&typeof spec.allow_no_data!=='boolean')err(attrs.spec,'Table allow_no_data requires Bool');
    n.checkedSpec=spec;
    return {kind:'figure'};
   }
@@ -1211,7 +1214,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    if(n.children.length)err(n,'Figure component cannot have children');
    const binding=(key:string)=>{const ref=attrs[key];if(ref?.k!=='ref'||ref.path.length!==1)err(ref??n,key+' requires a Table declaration reference');const b=p.bindings.get(ref.path[0]);if(!b&&failed.has(ref.path[0]))throw new UpstreamTypeUnavailable();if((b?.type.kind!=='table'&&!(key==='data'&&n.name==='LineChart'&&b?.type.kind==='pivot'))||b.type.inner?.kind!=='schema')err(ref,key+' requires Table(Schema) or a LineChart pivot');attributeType(key,b!.type);return b!;};
    const checkpoint=diagnostics.checkpoint();
-   const allowed=['data','nodes','spec',...(attrs.spec?[]:['x','value','series','title','style','layout','allow_no_data','value_min','unit','x_label','value_label','formats','x_axis'])];
+   const allowed=['data','nodes','spec',...(attrs.spec?[]:['x','value','series','title','style','layout','value_min','unit','x_label','value_label','formats','x_axis'])];
    settle(n.attrs,(attribute:Node)=>{if(!allowed.includes(attribute.name))err(attribute,'Unknown figure attribute '+attribute.name+' on '+n.name+'; chart configuration belongs in spec = {...}');});
    const data=binding('data'),nodes=attrs.nodes?binding('nodes'):undefined,fields={...data.type.inner!.fields!};
    const dataBound=presentationBound('data',data);
@@ -1252,11 +1255,10 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   if(['Table','ColumnChart'].includes(n.name)){const b=lookup('data');if(b.type.kind!=='table'||b.type.inner!.kind!=='schema')err(attrs.data,'Expected Schema rows');for(const a of n.name==='ColumnChart'?['x','value']:[]){if(attrs[a].k!=='projection')err(attrs[a],'Use $.field to select a row field');const t=checkedProjection(attrs[a],b.type.inner!);let numeric=present(t);while(numeric.kind==='nominal')numeric=numeric.inner!;if(a==='value'&&!['Int','Float'].includes(numeric.name??''))err(attrs[a],'Chart value must be numeric or a newtype with numeric representation');}}
   if(n.name==='Table'){
    const rowFields=lookup('data').type.inner!.fields!,fields={...rowFields},spec=attrs.spec?figureSpec(attrs.spec,fields,n,env):{};
-   for(const key of Object.keys(spec))if(!['columns','labels','title','precision','allow_no_data','formats','value_labels'].includes(key))err(n,'Unknown Table option '+key);
+   for(const key of Object.keys(spec))if(!['columns','labels','title','precision','formats','value_labels'].includes(key))err(n,'Unknown Table option '+key);
    const columns=spec.columns??Object.keys(fields);
    if(!Array.isArray(columns)||columns.some((key:unknown)=>typeof key!=='string'||!Object.hasOwn(fields,key as string)))err(n,'Table columns must reference existing fields');
    if(spec.labels!==undefined&&(!spec.labels||typeof spec.labels!=='object'||Array.isArray(spec.labels)||Object.entries(spec.labels).some(([key,label])=>!Object.hasOwn(fields,key)||typeof label!=='string')))err(n,'Table labels require existing field names and text labels');
-   if(spec.allow_no_data!==undefined&&typeof spec.allow_no_data!=='boolean')err(n,'Table allow_no_data requires Bool');
    if(spec.title!==undefined&&typeof spec.title!=='string')err(n,'Table title requires static text');
    if(spec.precision!==undefined)try{precision(spec.precision);}catch(e){err(n,(e as Error).message);}
    n.checkedPaths=Object.keys(fields).filter(key=>!Object.hasOwn(rowFields,key)).map(key=>key.split('.'));
@@ -1329,7 +1331,13 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    for(const field of Object.values(element.fields!))if(!['scalar','nominal'].includes(present(field).kind))err(d,'table fields must be logical scalars');
    t={kind:'table',inner:element};kind='literal_table';
   }
-  else if(d.value.k==='select'){plan=select(d.value);t={kind:plan.result.container==='option'?'option':'table',inner:plan.result.element};kind='select';}
+  else if(d.value.k==='select'){
+   if(options.disableLocalQuery)err(d.value,'query_local! is disabled in this workspace',{
+    code:'local-query-disabled',end:d.value.at+12,
+    reason:'当前工作区只允许在远端执行查询，本地查询无法通过检查或提交。',
+    suggestion:'放弃本地查询路径。保留原题的筛选、关联和统计口径，使用 query_remote!。若远端无法表达某一步，停止尝试本地替代方案，指出受阻的业务步骤并附上远端诊断，不提交改变口径的结果。'
+   });
+   plan=select(d.value);t={kind:plan.result.container==='option'?'option':'table',inner:plan.result.element};kind='select';}
   else if(d.value.k==='query'){
    if(!model)err(d,'query requires a model type/transform adapter');
    const intent=modelQuery(d.value,parameters);
@@ -1341,11 +1349,28 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    const cast=intent.steps.findLast(step=>step.kind==='cast_as');
    if(!cast&&!intent.branches&&(projection?.kind!=='project'||projection.value.kind!=='record'))return err(d,'Model query requires a named record projection');
    const expectedFields=projection?.kind==='project'&&projection.value.kind==='record'?Object.entries(projection.value.fields):[];
+   const partition=intent.steps.find(step=>step.kind==='top_per'&&step.countRows);
+   if(partition?.kind==='top_per'){
+    const limit=intent.steps.at(-1);
+    let bound=partition.count;
+    for(const key of partition.keys){
+     const field=shape.element.fields?.[key];
+     const base=field&&present(field);
+     const variants=base?.codec?.variants;
+     const size=variants?.length??(base?.name==='Bool'?2:undefined);
+     if(!size)err(d,'truncate_per requires a proven finite partition key domain');
+     bound*=size!+(field?.kind==='option'?1:0);
+    }
+    if(limit?.kind!=='take'||bound>limit.count)err(d,'truncate_per requires a final limit that can return all selected partition rows ('+bound+')');
+    for(const name of ['partition_total_count','partition_fetched_count']){
+     if(expectedFields.some(([field])=>field===name)||!same(shape.element.fields?.[name]??scalar('Unknown'),scalar('Int')))err(d,'Invalid truncate_per count column '+name);
+    }
+   }
    const actualFields=Object.entries(shape.element.fields??{});
    const presence=modelPresence(intent.root,intent.pair,intent.steps,intent.nodes.length);
    const distinctCount=intent.steps.at(-1)?.kind==='count_distinct';
    if(distinctCount&&(shape.container!=='table'||shape.maxRows!==1||actualFields.length!==1||actualFields[0][0]!=='count'||!same(actualFields[0][1],scalar('Int'))))err(d,'Model result must be a single count column');
-   if(!cast&&!distinctCount&&!intent.branches&&(shape.element.kind!=='schema'||actualFields.length!==expectedFields.length||expectedFields.some(([name,value],i)=>(()=>{const nonnull=value.kind==='call'&&value.name==='not_none',member=nonnull&&value.kind==='call'?value.args[0]:value;if(member.kind!=='member'&&member.kind!=='utc_bucket'&&member.kind!=='calendar_bucket'&&member.kind!=='to_datetime_utc')return true;const base=member.kind==='utc_bucket'||member.kind==='calendar_bucket'||member.kind==='to_datetime_utc'?(member.member.type.kind==='option'?optional(scalar('DateTimeUtc')):scalar('DateTimeUtc')):member.member.type;const expected=nonnull?present(base):member.member.kind==='dimension'&&presence.get(member.node)?optional(base):base;return actualFields[i]?.[0]!==name||!same(actualFields[i][1],expected);})())))err(d,'Model result Schema does not match the authored projection names, business types and nullability');
+   if(!cast&&!distinctCount&&!intent.branches&&(shape.element.kind!=='schema'||actualFields.length!==expectedFields.length+(partition?2:0)||expectedFields.some(([name,value],i)=>(()=>{const nonnull=value.kind==='call'&&value.name==='not_none',member=nonnull&&value.kind==='call'?value.args[0]:value;if(member.kind!=='member'&&member.kind!=='utc_bucket'&&member.kind!=='calendar_bucket'&&member.kind!=='to_datetime_utc')return true;const base=member.kind==='utc_bucket'||member.kind==='calendar_bucket'||member.kind==='to_datetime_utc'?(member.member.type.kind==='option'?optional(scalar('DateTimeUtc')):scalar('DateTimeUtc')):member.member.type;const expected=nonnull?present(base):member.member.kind==='dimension'&&presence.get(member.node)?optional(base):base;return actualFields[i]?.[0]!==name||!same(actualFields[i][1],expected);})())))err(d,'Model result Schema does not match the authored projection names, business types and nullability');
    for(const b of d.value.editorBindings??[]){
     const node=intent.nodes[d.value.bindings.findIndex((v:Node)=>v.name===b.path[0])];
     const type=b.path[0]==='out'?shape.element:node?{kind:'schema',fields:Object.fromEntries(Object.entries(node.dataset.members).map(([key,m])=>[key,m.type]))} as Type:undefined;
@@ -1377,7 +1402,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
      if(expr.op==='&&')return Math.min(left??Infinity,right??Infinity);
      if(left!==undefined&&right!==undefined)return left+right;
     }
-    if(wanted.rank_columns){
+    if(wanted.rank_columns==='SumDescKeyAsc'){
      const metric=shape.element.fields![wanted.values];
      if(!numeric(metric)||present(metric).codec?.operations&&!present(metric).codec!.operations!.includes('Sum')){
       err(d.value.steps.at(-1)!,'Pivot rank_columns requires an additive numeric metric');
@@ -1396,15 +1421,15 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
       });
     }
    }else if(shape.pivot)err(d,'Model returned an unexpected pivot contract');
-   const countedStep=d.value.steps.find((step:Node)=>step.name==='take');
-   if(countedStep&&countedStep!==d.value.steps.at(-1))err(countedStep,'take must be the final query operation; use top for an intermediate ranking');
-   const counted=d.value.steps.at(-1)?.name==='take';
-   if(counted&&!shape.hasTotal)err(d.value.steps.at(-1),'take requires model support for an exact total; use top for a ranked result');
+   const countedStep=d.value.steps.find((step:Node)=>step.name==='truncate');
+   if(countedStep&&countedStep!==d.value.steps.at(-1))err(countedStep,'truncate must be the final query operation; use top for an intermediate ranking');
+   const counted=d.value.steps.at(-1)?.name==='truncate';
+   if(counted&&!shape.hasTotal)err(d.value.steps.at(-1),'truncate requires model support for an exact total; use top for a ranked result');
    const take=intent.steps.find(s=>s.kind==='take'||s.kind==='take_opt');
    if(take?.kind==='take_opt'&&(shape.maxRows===undefined||shape.maxRows>1))err(d,'Model result bound exceeds the authored take_opt');
    const expectedContainer=d.value.steps.at(-1)?.name==='take_opt'?'option':'table';
    if(shape.container!==expectedContainer)err(d,'Model result container does not match the authored query');
-   if(take?.kind==='take'&&(shape.maxRows===undefined||shape.maxRows>take.count))err(d,'Model result bound exceeds the authored take('+take.count+')');
+   if(take?.kind==='take'&&(shape.maxRows===undefined||shape.maxRows>take.count))err(d,'Model result bound exceeds the authored limit('+take.count+')');
    if(shape.element.kind!=='schema'||shape.maxRows!==undefined&&(!Number.isInteger(shape.maxRows)||shape.maxRows<0))err(d,'Model query must publish a record Schema and valid result bound');
    for(const t of Object.values(shape.element.fields!)){const base=present(t);if(!['scalar','nominal'].includes(base.kind))err(d,'Model columns must be logical scalars');}
    if(shape.maxRows===undefined||shape.maxRows>MAX_RESULT_ROWS){
@@ -1447,13 +1472,13 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   if(!d.internal){
    if(kind==='model'||d.remoteBoundary){
     const bound=plan?.result.maxRows??modelShape?.maxRows;
-    if(bound===undefined||bound>MAX_RESULT_ROWS)err(d,'Remote query data node requires a proven result bound <= '+MAX_RESULT_ROWS,{code:'query-bound',reason:'query_remote! 是远端取数边界，不能将无上界结果交给本地查询再截断',suggestion:'在本查询返回前按业务口径 order_by(...) |> top(n)，n <= 500；全表单行聚合或已有有限输入的推导上界也可成立。本地 query! 可以组合无界 SQL 计划，但物化与展现前必须证明有界'});
+    if(bound===undefined||bound>MAX_RESULT_ROWS)err(d,'Remote query data node requires a proven result bound <= '+MAX_RESULT_ROWS,{code:'query-bound',reason:'query_remote! 是远端取数边界，不能将无上界结果交给本地查询再截断',suggestion:'在本查询返回前按业务口径 order_by(...) |> top(n)，n <= 500；全表单行聚合或已有有限输入的推导上界也可成立。本地 query_local! 可以组合无界 SQL 计划，但物化与展现前必须证明有界'});
    }
    const role=d.declarationKind;
    if(role==='data'&&['answer','figure','report','content'].includes(t!.kind))err(d,'data requires a data value; put charts inline in report or answer');
    if(['report','answer'].includes(role)&&(d.value.k!=='tree'||t!.kind!==role))err(d,role+' requires tree! with a '+(role==='answer'?'Answer':role==='report'?'Report':'chart or Table')+' root');
   }
-  if(d.annotation){const wanted=type(d.annotation);if(!compatible(wanted,t!))err(d,'Declaration annotation expects '+show(wanted)+'; got '+show(t!),mismatchDetails(wanted,t!));}if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,plan,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,includeTotal:kind==='model'&&d.value.steps.at(-1)?.name==='take',parameters,result:plan?.result??(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':'table',maxRows:modelShape.maxRows,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',maxRows:d.value.args[0].items.length,ordering:[]}:kind==='source'?{element:t!.inner!,container:'table',ordering:[]}:undefined)});
+  if(d.annotation){const wanted=type(d.annotation);if(!compatible(wanted,t!))err(d,'Declaration annotation expects '+show(wanted)+'; got '+show(t!),mismatchDetails(wanted,t!));}if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,plan,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,includeTotal:kind==='model'&&d.value.steps.at(-1)?.name==='truncate',parameters,result:plan?.result??(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':'table',maxRows:modelShape.maxRows,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',maxRows:d.value.args[0].items.length,ordering:[]}:kind==='source'?{element:t!.inner!,container:'table',ordering:[]}:undefined)});
   }catch(error){finding(error);if(!p.bindings.has(d.name)&&!p.types.has(d.name))failed.add(d.name);}
  }
  if(diagnostics.hasErrors()&&!partial)throw new DiagnosticFailure(source,diagnostics.list(),p.warnings);

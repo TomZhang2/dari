@@ -22,8 +22,7 @@ const watts={...fields,memory:{kind:'nominal',name:'Power',inner:float,presentat
 assert.throws(()=>dariHost.checkFigure('LineChart',{...spec,series:[spec.series[0],{...spec.series[1],unit:'W'}]},watts as any),/shared value axis/);
 assert.throws(()=>dariHost.checkFigure('LineChart',{...spec,second:{value:'cpu'}},fields),/omit second/);
 assert.throws(()=>dariHost.checkFigure('LineChart',{...spec,x_axis:{[Symbol.for('dari.enum')]:true,enum:'Axis',variant:'Value'}},fields),/numeric/);
-assert.throws(()=>dariHost.renderFigure('LineChart',spec,[],fields),/没有数据/);
-assert.match(dariHost.renderFigure('LineChart',{...spec,allow_no_data:true},[],fields).content,/无数据/);
+assert.match(dariHost.renderFigure('LineChart',{...spec},[],fields).content,/无数据/);
 // Existing long-table mode remains available.
 dariHost.checkFigure('LineChart',{x:'day',series:'metric',value:'value'}, {day:fields.day,metric:{kind:'scalar',name:'String'},value:float});
 console.log('Wide LineChart: nominal metrics, shared units, display scaling, null gaps, embedded raw input and long-table mode passed');

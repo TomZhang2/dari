@@ -7,7 +7,7 @@ import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 const db=new DatabaseSync(':memory:');
 db.exec("CREATE TABLE devices(id TEXT,name TEXT,cpu REAL,tenant TEXT);INSERT INTO devices VALUES('a','A',10,'x'),('b','B',30,'x'),('c','C',20,'y')");
 const prefix='type R=Schema({id:String,name:String,cpu:Float,tenant:String});data src:Table(R)=source("devices");';
-const compile=(body:string)=>check(prefix+'data rows=query! {'+body+'};answer tree! { Answer [Table(data = rows)]};',undefined,{allowTestSources:true});
+const compile=(body:string)=>check(prefix+'data rows=query_local! {'+body+'};answer tree! { Answer [Table(data = rows)]};',undefined,{allowTestSources:true});
 const run=(body:string)=>resolve(compile(body),sqlite(db)).values.rows;
 assert.deepEqual(run('let a=from(src);let out=project({name:a.name,value:a.cpu});out |> order_by(desc(out.value)) |> top(2)'),[{name:'B',value:30},{name:'C',value:20}]);
 assert.deepEqual(run('let a=from(src);let chosen=a |> filter(a.cpu > 10.0);let result=project({name:chosen.name,value:chosen.cpu});result |> filter(result.value < 30.0) |> order_by(asc(result.name)) |> top(10)'),[{name:'C',value:20}]);

@@ -4,6 +4,6 @@ data rows = query_remote! {
     let projected = frame |> connect(ic::relations::frame_belongs_to_device,frame,device)
           |> project({frame:frame.frame_name,device:device.device_name});
     projected
-          |> order_by(asc(projected.frame)) |> take(20)
+          |> order_by(asc(projected.frame)) |> truncate(20)
 };
 answer tree! { Answer [h1 ["机框及所属设备"],Table(data = rows)]};

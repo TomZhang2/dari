@@ -5,7 +5,7 @@ import {resolve} from './support.ts';
 import {sqlite} from '../packages/dari/src/adapters/sqlite.ts';
 import {DiagnosticFailure} from '../packages/dari-core/src/diagnostics.ts';
 const source=`data ports:Table(Schema({device:Option(String),port:String}))=source("ports");
-data labeled=query! {
+data labeled=query_local! {
  let rows=from(ports);
  let output=rows |> project({
   label:concat(unwrap_or!(rows.device,"未登记设备")," / ",unwrap_or!(rows.port,"未命名端口")),
@@ -40,7 +40,7 @@ for(const [expression,type,direction] of [
  ['max(to_epoch_millis(g.ts))','EpochMillis','desc'],
 ] as const){
  const aggregateSource=`data rows=table([{id:1,ts:DateTimeUtc("2025-01-01T00:00:00Z")}]);
- data ranked=query! {
+ data ranked=query_local! {
   let r=from(rows);
   let g=r |> group_by({id:r.id});
   let extrema=g |> project({id:g.id,ts:${expression}});
@@ -62,5 +62,5 @@ for(const [expression,type,direction] of [
  });
 }
 
-const aggregateOnText='data rows=table([{label:"A"}]);data result=query! {let r=from(rows);r |> project({n:max(r.label)})};answer tree! {Answer []};';
+const aggregateOnText='data rows=table([{label:"A"}]);data result=query_local! {let r=from(rows);r |> project({n:max(r.label)})};answer tree! {Answer []};';
 assert.throws(()=>check(aggregateOnText),/Aggregate requires numeric column/);

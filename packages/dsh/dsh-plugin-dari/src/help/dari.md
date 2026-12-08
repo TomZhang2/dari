@@ -4,9 +4,11 @@
 
 先用宿主文件工具保存分析稿，再将工作区内的相对或绝对路径传给工具，例如 `dari_check({ "src_path": "/path/of/source.dari" })`。
 
+工作区默认禁用本地查询。可在 `dari.json` 中设置 `"disableLocalQuery": false` 显式启用。禁用时，检查和提交都拒绝 `query_local!` 及会转为本地查询的计划步骤。使用 `query_remote!` 表达业务查询，顶层标量与时间计算、图表格式化仍可用。
+
 ## 声明与类型
 
-这是围绕数据获取、处理和展现的流水线定义语言：声明式、强类型、有边界。query_remote! 由外部模型证明领域查询，query! 由本地证明关系处理，遵循有类型约束的 SQL 语义；tree! 组织展现。! 标识特殊语法或语义边界，不表示立即执行。语言提供有限算子组合，不开放手写函数、循环、递归、任意代码或物理 source。
+这是围绕数据获取、处理和展现的流水线定义语言：声明式、强类型、有边界。query_remote! 由外部模型证明领域查询，query_local! 由本地证明关系处理，遵循有类型约束的 SQL 语义；tree! 组织展现。! 标识特殊语法或语义边界，不表示立即执行。语言提供有限算子组合，不开放手写函数、循环、递归、任意代码或物理 source。
 
 顶层按依赖顺序声明：`type T = Schema({...});` 定义类型；`data name = expr;` 绑定可缓存的数据节点；`report name = tree! { Report [...] };` 绑定报告；唯一交付根为 `answer tree! { Answer [...] };`，不写名称或等号。节点内 let 命名不可变的计划片段，不增加缓存或物化边界。
 
@@ -20,12 +22,12 @@ Dataset、成员、类型、enum 和 Relation 使用 dari_kg_info 发布的精�
 
 ## 查询计划与结果边界
 
-query!/query_remote! 内 let 支持顺序 shadow：右侧使用旧绑定，后续使用新绑定，已保存的分支保留旧计划。后置 `.as!(name)` 绑定并返回当前计划，遵循相同规则；connect 后绑定新对端节点。
+query_local!/query_remote! 内 let 支持顺序 shadow：右侧使用旧绑定，后续使用新绑定，已保存的分支保留旧计划。后置 `.as!(name)` 绑定并返回当前计划，遵循相同规则；connect 后绑定新对端节点。
 
 结果列通过实际 let 绑定访问，没有隐式 out。project 可从一个明确输入推导 Schema；引用多个输入时先 join 或 connect，再从关联计划投影。筛选、投影、聚合、排序按书写顺序组成计划。
 
 ```telora
-data top = query! {
+data top = query_local! {
     let rows = from(samples);
     let rows = rows |> filter(rows.value > 50.0);
     let rows = rows |> project({name:rows.name,value:rows.value});
@@ -33,13 +35,13 @@ data top = query! {
 };
 ```
 
-每个顶层 `data x = query_remote! { ... };` 及实际执行的远端阶段，在 check 时必须证明结果至多 500 行，包括未使用的远端节点；不能先取无界远端结果，再依赖本地 take。远端适配器执行后返回有类型的行；直接展示使用缓存结果，本地 query! 消费时才按 Schema 导入独立 SQLite，同次提交不重复取数或导入。远端与本地不拼接 SQL。query! 可保留无界 SQL 计划供后续组合，物化到 JS 前必须证明至多 500 行；单个 Table 或图表输入必须证明至多 110 行，超界先聚合或按业务排序后 take，不自动截断，也不按整份报告累计。展现还须满足组件类型及空数据规则。聚合针对完整输入，不先截取样本。is_empty(table) 对已取得的有界结果检查缓存，对无界本地计划使用 EXISTS，不物化全表。take(n) 的 n 为静态整数 1..500，多行取前 N 必须 order_by；已知有界输入的后处理无需重复 take。无分组聚合至多一行，可直接 take_opt()，返回 Option(Schema)。可选行在展示树中解构，见下文。
+每个顶层 `data x = query_remote! { ... };` 及实际执行的远端阶段，在 check 时必须证明结果至多 500 行，包括未使用的远端节点；不能先取无界远端结果，再依赖本地 take。远端适配器执行后返回有类型的行；直接展示使用缓存结果，本地 query_local! 消费时才按 Schema 导入独立 SQLite，同次提交不重复取数或导入。远端与本地不拼接 SQL。query_local! 可保留无界 SQL 计划供后续组合，物化到 JS 前必须证明至多 500 行；单个 Table 或图表输入必须证明至多 110 行，超界先聚合或按业务排序后 take，不自动截断，也不按整份报告累计。展现还须满足组件类型及空数据规则。聚合针对完整输入，不先截取样本。is_empty(table) 对已取得的有界结果检查缓存，对无界本地计划使用 EXISTS，不物化全表。truncate(n) 的 n 为静态整数 1..500，多行取前 N 必须 order_by；已知有界输入的后处理无需重复 take。无分组聚合至多一行，可直接 take_opt()，返回 Option(Schema)。可选行在展示树中解构，见下文。
 
 ## 远端领域查询
 
 来源常量采用大写命名，例如 `ic::SERVER_DEVICE: Dataset(ic::ServerDevice)`。`from(ic::SERVER_DEVICE)` 选择服务器来源，`cast_as(ic::DeviceBase)` 选择公共类型，`project` 决定结果行的字段。
 
-同一模型的多个远端分支可以各自筛选、投影，再在一个 `query_remote!` 中用 `a |> union_all(b)` 合并。分支使用同名、同序、业务类型一致的列，可以用固定标量区分来源。合并保留重复行，任一分支可空的列在结果中也可空。合并后按结果列统一排序，再用 `top(N)` 或 `take(N)` 限制返回行数。`take(N)` 的总数覆盖所有分支的完整结果。 如需按同一业务身份统计，可直接用 `merged |> count_distinct(merged.device_id)` 结束远端查询。它跨所有分支去重，忽略空值，并返回一行 `{count: Int}`。 合并后也可以先用 `group_by({key: merged.key})` 分组，再用 `project({key: grouped.key, n: count()})` 或 `sum(grouped.n)` 聚合。此时 `take(N)` 的总数按聚合后的分组计算。
+同一模型的多个远端分支可以各自筛选、投影，再在一个 `query_remote!` 中用 `a |> union_all(b)` 合并。分支使用同名、同序、业务类型一致的列，可以用固定标量区分来源。合并保留重复行，任一分支可空的列在结果中也可空。合并后按结果列统一排序，再用 `top(N)` 或 `truncate(N)` 限制返回行数。`truncate(N)` 的总数覆盖所有分支的完整结果。 如需按同一业务身份统计，可直接用 `merged |> count_distinct(merged.device_id)` 结束远端查询。它跨所有分支去重，忽略空值，并返回一行 `{count: Int}`。 合并后也可以先用 `group_by({key: merged.key})` 分组，再用 `project({key: grouped.key, n: count()})` 或 `sum(grouped.n)` 聚合。此时 `truncate(N)` 的总数按聚合后的分组计算。
 
 两支已将同一指标的逐条采样投影为 `cpu` 时，可以在合并后用空键分组，对全部非空采样等权求均值。聚合投影返回一行，直接结束远端查询。
 
@@ -61,7 +63,7 @@ data devices = query_remote! {
         |> filter(d.storage_device__ipAddress == target_ip)
         |> cast_as(ic::DeviceBase);
     let merged = servers |> union_all(storage);
-    merged |> order_by(asc(merged.name)) |> take(20)
+    merged |> order_by(asc(merged.name)) |> truncate(20)
 };
 ```
 
@@ -76,7 +78,7 @@ data devices = query_remote! {
 
 query_remote! 投影维度和度量时，模型对完整输入按所投影维度聚合。take 限制的是聚合后的输出行数，不截断参与聚合的原始数据。只有逐对象指标才使用 group_by_identity(a)。
 
-有序结果用 `top(N)` 回答排名问题，返回完整的入榜结果。清单需要同时说明完整规模时，使用末尾的 `take(N)`，总数按同一口径在截取前计算。远端模型须证明能提供精确总数。表格自动显示总数和实际展示条数。正文需要引用计数时可用 `page.total_count` 或 `page.fetched_count`，两者均为 `Int`。空结果的两个计数均为 0。逐行投影和重排保留清单总数。
+有序结果用 `top(N)` 回答排名问题，返回完整的入榜结果。清单需要同时说明完整规模时，使用末尾的 `truncate(N)`，总数按同一口径在截取前计算。远端模型须证明能提供精确总数。表格自动显示总数和实际展示条数。正文需要引用计数时可用 `page.total_count` 或 `page.fetched_count`，两者均为 `Int`。空结果的两个计数均为 0。逐行投影和重排保留清单总数。
 
 
 ```telora
@@ -89,7 +91,7 @@ data rows = query_remote! {
 answer tree! { Answer [h1 ["分类构成"],PieChart(data = rows,spec = {x:$.category,value:$.total,title:"分类构成"})]};
 ```
 
-远端 project 接受已发布成员及模型支持的分桶、时间转换、not_none。展示标签使用图表或表格的 `spec.value_labels`。参与计算的 lookup、case_when 和派生列可放在后续 query!；影响分组口径的计算须在聚合前完成，例如远端分桶或分别筛选完整时间窗口。
+远端 project 接受已发布成员及模型支持的分桶、时间转换、not_none。展示标签使用图表或表格的 `spec.value_labels`。参与计算的 lookup、case_when 和派生列可放在后续 query_local!；影响分组口径的计算须在聚合前完成，例如远端分桶或分别筛选完整时间窗口。
 
 `group_by_identity` 的输入计划放在 `|>` 左侧，参数是该计划中由 from/connect 绑定的身份节点；身份依据模型发布的绑定，名称字段不代替身份。分组结果必须继续用于投影：
 
@@ -132,6 +134,8 @@ data rows = query_remote! {
 
 远端明细和分组投影都可以接 `top_per`。例如取每台设备的最新有效采样时，先筛选有效采样，再投影设备标识、时间、并列时使用的排序键和观测值。接着用 `out |> top_per({device: out.device_id}, desc(out.ts), asc(out.slot_id), 1) |> order_by(desc(out.temperature), asc(out.device_id)) |> top(50)`。分区排名作用于全部满足条件的采样，末尾的 `top(50)` 限定返回的设备数。
 
+远端 `truncate_per` 使用与 `top_per` 相同的参数。每行带有该组的 `partition_total_count` 和 `partition_fetched_count`。分区键须有有限类型域，末尾的全局排序和限行须覆盖各组返回行数的上界。
+
 按每个实体的当地日均值选出最差一天时，先 `group_by_identity(entity)`，在 `project` 中使用 `calendar_bucket(sample.ts, CalendarUnit::Day, ctx.tz)` 和模型发布的均值度量。给投影结果命名，`top_per` 的分区键和排序键都引用该投影的别名，最后按日均值对各实体全局排序取前 N。
 
 关联依赖完整范围时，先在远端按目标身份收窄范围，再查该身份的采样极值。若用最新采样判阈值，应先选每个实体的最新行，再筛阈值，最后限行。提前截断关联输入会漏匹配，左连接补出的空值也可能只是该行没有取回。
@@ -155,7 +159,7 @@ query_remote! 的行级 filter 可用 is_some(a.optional_dimension) / is_none(a.
 顶层 data 是数据节点；进入本地计划先 from(data)。联接、集合运算统一以管道传入左输入，参数引用已有右关系绑定，不用对象键声明别名。按身份求两组前十的交集可写：
 
 ```telora
-data overlap = query! {
+data overlap = query_local! {
     let a = from(left_rows);
     let b = from(right_rows);
     let kept = a |> semi_join(b, a.item_id == b.item_id);
@@ -170,7 +174,7 @@ semi_join/anti_join 用 EXISTS/NOT EXISTS 保留或排除左侧行，右侧重�
 
 远端投影前，字段引用属于具体 from/connect 节点，group_by_identity 不合并节点成员；投影后，通过结果绑定引用新的列。project 改变行 Schema，distinct 保留该 Schema；写 `let output = rows |> project({...}) |> distinct(); output |> order_by(asc(output.field))`，不要继续用投影前名称引用新列。
 
-有限算术、lookup、unwrap_or!、round(value,precision)、concat、case_when、is_some/is_none、difference/ratio/growth_rate 放在前序 data 或 query! 中。整数余数用 `%`，除零或余数除零返回空值。map_opt(optional_row,$.field) 投影可选行字段。in_subnet/not_in_subnet(address,"192.168.1.0/24") 在 query! 中筛选已投影 IPv4 字段，非规范地址为空，子网必须规范且主机位为零。query_remote! 也可对声明了 InSubnet 或 NotInSubnet 的 IPv4 维度使用对应函数，CIDR 使用字符串字面量。有限补充数据用 `table([{name:"目标",value:1}])`；空表必须声明 Table(Schema(...))。
+有限算术、lookup、unwrap_or!、round(value,precision)、concat、case_when、is_some/is_none、difference/ratio/growth_rate 放在前序 data 或 query_local! 中。整数余数用 `%`，除零或余数除零返回空值。map_opt(optional_row,$.field) 投影可选行字段。in_subnet/not_in_subnet(address,"192.168.1.0/24") 在 query_local! 中筛选已投影 IPv4 字段，非规范地址为空，子网必须规范且主机位为零。query_remote! 也可对声明了 InSubnet 或 NotInSubnet 的 IPv4 维度使用对应函数，CIDR 使用字符串字面量。有限补充数据用 `table([{name:"目标",value:1}])`；空表必须声明 Table(Schema(...))。
 
 远端按封闭枚举分类统计，并按数量降序展示完整分组。枚举能证明结果符合展示上界时，可省略 `take`。需要取前 N 且数量可能并列时，追加模型发布的稳定排序键。饼图直接使用查询结果。分类标签在图表的 `spec.value_labels` 中映射。
 
@@ -209,7 +213,7 @@ ratio(a,b) / growth_rate(a,b) 返回 Option(Ratio)；输入为空、ratio 分母
 
 条件必须为 Bool。可空比较得到 Option(Bool) 时，按业务明确空值分支：空值表示不满足可用 unwrap_or!(原条件, False)，需要保留空值行则选择 True 或显式判断，不能机械补零或套默认值。空字符串仍是非 NULL。
 
-非空投影写为 project({field:not_none(expr)})：expr 必须是 Option(T)，该列输出为 T；任一标记列为空则排除整行，其他列保持原类型。not_none 仅允许在投影字段最外层。query! 支持可推导表达式及聚合，query_remote! 支持自身可空或由可选 Relation 变为可空的直接成员；筛除在投影结果计算后、后续排序和 take 前执行，空字符串不会被排除。带内置 pair 排名的 query_remote! 请在后续 query! 中作非空投影。
+非空投影写为 project({field:not_none(expr)})：expr 必须是 Option(T)，该列输出为 T；任一标记列为空则排除整行，其他列保持原类型。not_none 仅允许在投影字段最外层。query_local! 支持可推导表达式及聚合，query_remote! 支持自身可空或由可选 Relation 变为可空的直接成员；筛除在投影结果计算后、后续排序和 take 前执行，空字符串不会被排除。带内置 pair 排名的 query_remote! 请在后续 query_local! 中作非空投影。
 
 ## 时间上下文与计算
 
@@ -225,7 +229,7 @@ time_windows({epoch_millis:ctx.now,time_zone:ctx.tz},{unit:TimeUnit::Day,count:3
 
 ### 日历区间
 
-在顶层 data 或纯 do 中准备日历区间，向 query_remote!/query! 传递标量端点：
+在顶层 data 或纯 do 中准备日历区间，向 query_remote!/query_local! 传递标量端点：
 
 ```telora
 data ctx = context! { now: Context::Now, tz: Context::ClientTz };
@@ -248,7 +252,7 @@ calendar_floor/calendar_ceil/date_of/shift_date 返回 LocalDate；calendar_peri
 
 `utc_bucket(value, CalendarUnit::Day)` 支持 DateTimeUtc → DateTimeUtc，Option 输入保留 Option。单位为静态 CalendarUnit::Year/Quarter/Month/Week/Day，周固定从周一 UTC 00:00 开始，不接收时区、字符串单位或隐式 EpochMillis。
 
-query! 中先投影桶字段，再对该字段 group_by 并 project 聚合值。query_remote! 中直接在 project 同时声明分桶维度和模型度量，模型按桶分组，并沿用该度量已发布的聚合规则：
+query_local! 中先投影桶字段，再对该字段 group_by 并 project 聚合值。query_remote! 中直接在 project 同时声明分桶维度和模型度量，模型按桶分组，并沿用该度量已发布的聚合规则：
 
 ```telora
 data rows = query_remote! {
@@ -260,7 +264,7 @@ data rows = query_remote! {
 
 EpochMillis 先显式 to_datetime_utc，再 utc_bucket；远端转换源须为直接 EpochMillis/DateTimeUtc 维度，也可单独投影转换结果。数据库按桶聚合，保留来源可空性，不补空桶、不增加指标聚合权限。
 
-`calendar_bucket(value, CalendarUnit::Day, zone)` 在 query!/query_remote! 中按地区日历分桶，value 为 DateTimeUtc，zone 为非空 TimeZone，结果为 DateTimeUtc，保留输入时间的可空性。支持 Year/Quarter/Month/Week/Day，周从周一开始。EpochMillis 来源显式使用 to_datetime_utc 转换。
+`calendar_bucket(value, CalendarUnit::Day, zone)` 在 query_local!/query_remote! 中按地区日历分桶，value 为 DateTimeUtc，zone 为非空 TimeZone，结果为 DateTimeUtc，保留输入时间的可空性。支持 Year/Quarter/Month/Week/Day，周从周一开始。EpochMillis 来源显式使用 to_datetime_utc 转换。
 
 ```telora
 data ctx = context! { tz: Context::ClientTz };
@@ -275,7 +279,7 @@ data daily = query_remote! {
 
 ## 展示树与交付
 
-树节点写 `Component(attr = value) [children]`。tree! 只组织文本、组件引用和条件；计算、映射和格式准备放在前序 data/do/query!。字段访问器写 $.field，由组件 data 的行 Schema 校验，不使用匿名函数。
+树节点写 `Component(attr = value) [children]`。tree! 只组织文本、组件引用和条件；计算、映射和格式准备放在前序 data/do/query_local!。字段访问器写 $.field，由组件 data 的行 Schema 校验，不使用匿名函数。
 
 tree! 子节点可直接写字符串，例如 p ["统计窗口：", UseValue(ref = window_label)]。直接字符串包含数字时，check 给出 warning（不单独导致检查失败）：查询结果应通过 UseValue(...) 引用；确属固定文案时，用 Lit(value = "最近 3 天") 显式确认。Lit 只接受 value 属性中的静态字符串，不对其数字发出 warning。
 

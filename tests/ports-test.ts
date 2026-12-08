@@ -21,7 +21,7 @@ try{
  const counted={...checker,check_type(...args:Parameters<typeof checker.check_type>){
   return {...checker.check_type(...args),hasTotal:true};
  }};
- const page=check(source.replace('top(2)','take(1)'),counted);
+ const page=check(source.replace('top(2)','truncate(1)'),counted);
  const withTotal={...executor,execute(plan:unknown,parameters:unknown[],includeTotal?:boolean){
   assert.equal(includeTotal,true);
   return {...execute(plan,parameters),total:2};
@@ -31,21 +31,21 @@ try{
  assert.match(delivered.dataDocument,/共 2 条，展示 1 条/);
  const localCounts=(operator:string, predicate:string)=>resolve(check(
   `data src=table([{n:1},{n:2},{n:3}]);
-   data page=query! {from(src).as!(r) |> filter(r.n>${predicate}) |> project({n:r.n}).as!(out) |> order_by(asc(out.n)) |> ${operator}(2)};
-   answer tree! {Answer [Table(data=page,spec={allow_no_data:True}),UseValue(ref=page.fetched_count),UseValue(ref=page.total_count)]};`
+   data page=query_local! {from(src).as!(r) |> filter(r.n>${predicate}) |> project({n:r.n}).as!(out) |> order_by(asc(out.n)) |> ${operator}(2)};
+   answer tree! {Answer [Table(data=page),UseValue(ref=page.fetched_count),UseValue(ref=page.total_count)]};`
  ),sqlite(db));
- assert.match(localCounts('take','0').answer,/共 3 条，展示 2 条/);
+ assert.match(localCounts('truncate','0').answer,/共 3 条，展示 2 条/);
  assert.match(localCounts('top','0').answer,/共 2 条/);
- assert.match(localCounts('take','3').answer,/共 0 条/);
- assert.throws(()=>check(source.replace('top(2)','take(2)'),checker),/exact total/);
- const cleaned=source.split('answer tree!')[0].replace('top(2)','take(1)')+
-  'data clean=query! {let r=from(rows);let out=r |> project({name:r.name});out |> order_by(asc(out.name))};'+
+ assert.match(localCounts('truncate','3').answer,/共 0 条/);
+ assert.throws(()=>check(source.replace('top(2)','truncate(2)'),checker),/exact total/);
+ const cleaned=source.split('answer tree!')[0].replace('top(2)','truncate(1)')+
+  'data clean=query_local! {let r=from(rows);let out=r |> project({name:r.name});out |> order_by(asc(out.name))};'+
   'report summary=tree! {Report(title="Summary") [Table(data=clean)]};answer tree! {Answer [UseReport(ref=summary)]};';
  const report=resolve(check(cleaned,counted),sqlite(db),{},{model:withTotal});
  assert.match(report.artifacts['summary.html'],/<p>共 2 条，展示 1 条<\/p>/);
  assert.match(report.dataDocument,/共 2 条，展示 1 条/);
  assert.doesNotMatch(report.dataDocument,/远端按|表内按|[↑↓]/);
- const inherited=cleaned.replace('take(1)','take(2)').replace('out |> order_by(asc(out.name))','out');
+ const inherited=cleaned.replace('truncate(1)','truncate(2)').replace('out |> order_by(asc(out.name))','out');
  const inheritedReport=resolve(check(inherited,counted),sqlite(db),{},{model:withTotal});
  assert.deepEqual(inheritedReport.values.clean,[{name:'B'},{name:'A'}]);
  assert.doesNotMatch(inheritedReport.dataDocument,/表内按/);
