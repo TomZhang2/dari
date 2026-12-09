@@ -1039,7 +1039,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(step.args.length!==1||predicate.k!=='binary'||!['<','>','<=','>=','==','!='].includes(predicate.op)||
      predicate.right.k!=='call'||predicate.right.name!=='avg'||![1,2].includes(predicate.right.args.length))
      err(step,'Compare projected columns with avg(column) or avg(column, partition_key)');
-    const left=expression(predicate.left),args=predicate.right.args.map(expression);
+    const left=expression(predicate.left);
+    const args:QueryExprType[]=predicate.right.args.map((arg:Node)=>expression(arg));
     if(left.kind!=='output'||args.some(arg=>arg.kind!=='output'))err(step,'Remote relative filter requires projected columns');
     steps.push({kind:'filter',predicate:{kind:'binary',op:predicate.op,left,right:{kind:'call',name:'avg',args}}});
    }else if(['filter','project'].includes(step.name)){
@@ -1279,7 +1280,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    for(const entry of source.fields){
     const key=entry.name,conversion=spec.scales[key],field=fields[key];
     const base=field&&present(field);
-    let numeric=base;
+    let numeric:Type|undefined=base;
     while(numeric?.kind==='nominal')numeric=numeric.inner;
     if(!base||!['Int','Float'].includes(numeric?.name??''))
      err(entry,'Table scale requires an existing numeric field: '+key);

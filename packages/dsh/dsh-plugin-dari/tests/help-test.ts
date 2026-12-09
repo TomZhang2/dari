@@ -11,7 +11,7 @@ for(const word of ['一个业务问题一份分析稿','探测稿','执行前','
 for(const [path,example] of [
  ['dari-remote.md','group_by_identity'],
  ['dari-local.md','time_windows'],
- ['dari-null-bounds.md','not_none'],
+ ['dari-null-bounds.md','deny_none'],
  ['dari-figures.md','rank_columns'],
 ]){
  const uri='dari://help/'+path;

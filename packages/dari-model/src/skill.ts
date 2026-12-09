@@ -1,5 +1,5 @@
 // 自带技能：注册进 skills 服务（可选依赖）的 runtime 层，对所有工作区可见。
-// 正文是**本模块的**提示词源码 `src/skill.md`，构建期内联进产物，运行时不读文件。
+// SKILL_CONTENT 是运行时注册的正文。
 import { errorText } from './host.ts';
 import type { LogFn, PluginContext, SkillsService } from './host.ts';
 

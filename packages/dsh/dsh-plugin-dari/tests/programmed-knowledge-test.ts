@@ -41,7 +41,7 @@ assert.throws(()=>derivePublishedKnowledge(graph,undefined,[...vocabulary,...voc
 assert.throws(()=>derivePublishedKnowledge(graph,undefined,[{...vocabulary[0],key:'types/missing'}]),/Invalid model vocabulary term/);
 console.log('static JavaScript knowledge: parsed data, new Function scope, reuse, vocabulary, presentation, errors and no runtime fallback passed');
 
-const render = (terms: any[]) => renderWholeVocabulary({terms} as any);
+const render = (terms: any[]) => renderWholeVocabulary({terms,knowledge:graph} as any);
 const words = (text: string): string[] => text.split('\n\n### 解释词表\n')[0].split('\n').slice(1).filter(Boolean).map(line=>line.slice(2));
 const term = (key: string, name: string, kind = 'Field', aliases: string[] = [], doc = '') =>
   ({...vocabulary[0],key,name,kind,aliases,doc});

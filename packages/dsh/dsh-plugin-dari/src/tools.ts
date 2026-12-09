@@ -28,7 +28,7 @@ export function createTools({ knowledge, va, timeContext, attachments, approval,
     {
       name: 'dari_vocab',
       timeoutMs: 125_000,
-      description: 'Align wording from the original user question to domain vocabulary. Returns verbatim ASCII English vocabulary entries grouped by user wording, preserving spelling and case, without knowledge addresses or query plans. Use relevant returned entity/property/value terms with dari_kg_discover for conceptual mappings, to discover actual knowledge IDs, then use dari_kg_info and dari_kg_routes as needed. Include the original question and explicit constraints.'+(ENABLE_KNOWLEDGE_SEARCH?' Use dari_kg_search for scoped lexical searches when needed.':''),
+      description: 'Align wording from the original user question to domain vocabulary. Returns verbatim ASCII English vocabulary entries grouped by user wording, preserving spelling and case, without knowledge addresses or query plans. Use relevant returned entity/member/value terms with dari_kg_discover for conceptual mappings, to discover actual knowledge IDs, then use dari_kg_info and dari_kg_routes as needed. Include the original question and explicit constraints.'+(ENABLE_KNOWLEDGE_SEARCH?' Use dari_kg_search for scoped lexical searches when needed.':''),
       parameters: {
         type: 'object',
         properties: {

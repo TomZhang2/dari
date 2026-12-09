@@ -1,4 +1,4 @@
-# dsh-oks
+# dsh-plugin-dari
 
 围绕模型知识发现和有类型数据流水线的插件。分析稿扩展名为 .dari，语言定义和编译器位于独立 dari 仓的 dari-core/dari workspace，插件提供知识导航、图表展现、附件发布与 Answer 投递。
 
@@ -10,7 +10,7 @@
 
 先用宿主文件工具保存分析稿，再将工作区内的相对或绝对路径传给工具，例如 `dari_check({ "src_path": "/path/of/source.dari" })`。
 
-图表直接内联于 Answer 或 Report；UseReport 引用报告。报告保留源码、上下文和执行元数据，SVG 内嵌最终输入 CSV 与 spec。`report_extract_dari({src,sink})` 提取源码和历史执行上下文，不执行查询。
+图表直接内联于 Answer 或 Report；UseReport 引用报告。报告保留源码、上下文和执行元数据，SVG 内嵌最终输入 CSV 与 spec。`report_extract_dari({src,sink})` 提取源码和历史执行上下文。工作区文件按需用 `move_entry` 移动或改名，用 `remove_file` 删除单个文件。
 
 ## 模型与运行配置
 
@@ -38,13 +38,13 @@
 # 在仓库根目录初始化固定版本的引擎并安装其构建依赖
 pnpm run setup:dari
 pnpm install --ignore-scripts
-cd packages/dsh-oks
+cd packages/dsh-plugin-dari
 pnpm run build
 pnpm run typecheck
 pnpm test
 ```
 
-构建和 pretest 更新 dist/dsh-oks/lib 与 dari-runtime；执行前告知并确认运行环境不会提前加载未验收产物。测试临时文件使用 TMPDIR。默认套件不要求真实工作区，模型集成通过 tests/dari-adapter-test.ts 显式运行，独立 bundle 冒烟通过 tests/smoke.ts 验证。
+构建和 pretest 更新 dist/dsh-plugin-dari/lib 与 dari-runtime；执行前告知并确认运行环境不会提前加载未验收产物。测试临时文件使用 TMPDIR。默认套件不要求真实工作区，模型集成通过 tests/dari-adapter-test.ts 显式运行，独立 bundle 冒烟通过 tests/smoke.ts 验证。
 
 安装及独立环境配置见[仓库说明](../../README.md)。插件通过宿主附件服务持久保存 SVG 与 HTML。Answer 使用 push-to-user 消息投递，可见卡片由 @local/dsh-plugin-dari-client 渲染。
 

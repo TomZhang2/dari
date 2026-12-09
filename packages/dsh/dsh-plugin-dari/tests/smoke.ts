@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-const moduleUrl=new URL('../../../dist/dsh-oks/lib/index.mjs',import.meta.url);
+const moduleUrl=new URL('../../../../dist/dsh-plugin-dari/lib/index.mjs',import.meta.url);
 const {apply,dariHost}=await import(moduleUrl.href);
 const tools:any[]=[];
 apply({logger:{info(){}},get(){},on(){return ()=>{};},effect(fn:()=>unknown){fn();},systemPrompt:{section(value:any){assert(!value.text.includes('.darit'));}},tools:{register(tool:any){tools.push(tool);}}},{});

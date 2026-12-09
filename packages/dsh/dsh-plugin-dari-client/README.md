@@ -1,4 +1,4 @@
-# dsh-push-to-user
+# dsh-plugin-dari-client
 
 Web 客户端的通用能力包：让 host 插件把一段 Markdown 作为消息推入会话，既进入模型上下文，也作为卡片出现在对话流里。与具体业务插件无关。
 

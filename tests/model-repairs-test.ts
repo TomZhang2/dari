@@ -67,3 +67,42 @@ assert.equal(aggregate.code,'relation-grain');
 assert.equal(aggregate.expression,'a.cpu_usage');
 assert.match(aggregate.message,/demo::Peer/);
 assert.match(aggregate.suggestion!,/group_by_identity.*count_distinct.*exists/);
+
+const scopeQuery=(steps:string)=>`data result=query_remote! {
+ let a=from(demo::DeviceKpi);
+ let b=from(demo::DeviceKpi).as!(peer);
+ let c=from(demo::DeviceKpi);
+ ${steps}
+};answer tree! {Answer []};`;
+const probe='a |> exists(demo::Peer, a, b, b.name == "B")';
+function scopeFinding(steps:string,code:string,target:string){
+ const source=scopeQuery(steps);
+ const finding=rejected(source,'unexpected model call');
+ assert.equal(finding.code,code,JSON.stringify(finding));
+ assert.equal(source.slice(finding.at,finding.end),target);
+ return finding;
+}
+const expired=scopeFinding(
+ `let filtered=${probe} |> filter(a.name == "A"); filtered |> project({name:b.name})`,
+ 'exists-peer-scope','b.name');
+assert.match(expired.suggestion!,/connect/);
+const wrongAlias=scopeFinding(
+ 'a |> exists(demo::Peer, a, b, peer.name == "B") |> project({name:a.name})',
+ 'relation-endpoint-alias','peer.name');
+assert.match(wrongAlias.suggestion!,/用 b 引用/);
+const unrelated=scopeFinding(
+ 'a |> exists(demo::Peer, a, b, c.name == "B") |> project({name:a.name})',
+ 'relation-scope','c.name');
+assert.equal(unrelated.suggestion,undefined);
+const nested='exists(demo::Peer, b, c, c.name == "C")';
+scopeFinding(
+ `a |> exists(demo::Peer, a, b, b.name == "B" && ${nested}) |> project({name:a.name})`,
+ 'nested-exists',nested);
+const projectedScope=scopeFinding(
+ 'let output=a |> project({name:a.name}); output |> filter(a.name == "A")',
+ 'relation-scope','a.name');
+assert.match(projectedScope.suggestion!,/绑定 project 的结果/);
+const sequential=rejected(scopeQuery(
+ `${probe} |> exists(demo::Peer, a, c, c.name == "C") |> project({name:a.name})`
+),'passed binding checks');
+assert.match(sequential.message,/passed binding checks/);
