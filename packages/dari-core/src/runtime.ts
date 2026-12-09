@@ -509,13 +509,14 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
    }
    const dataKeys=[...keys.keys()];
    const headers=[index,...keys.values()];
+   const indexFormat=spec.formats?.[index];
    const displayRows=[...byIndex.values()].map(({axis,cells})=>[
-    presented(fields[index],axis),
+    presented(fields[index],axis,undefined,indexFormat),
     ...dataKeys.map(key=>presented(fields[values],cells.get(key)))
    ]);
    const policy=(fields[values].kind==='option'?fields[values].inner:fields[values])?.presentation;
    const csvRows=[...byIndex.values()].map(({axis,cells})=>[
-    presented(fields[index],axis),
+    presented(fields[index],axis,undefined,indexFormat),
     ...dataKeys.map(key=>{
      const v=pivotCell(cells.get(key));
      return policy&&typeof v==='number'?Number((v*policy.multiplier).toPrecision(12)):v;

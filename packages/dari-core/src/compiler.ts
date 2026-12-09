@@ -1444,9 +1444,19 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(bound)throw bound;
    if(pivotTable.pivot.max_columns>MAX_PIVOT_TABLE_COLUMNS)err(attrs.data,'Pivot Table allows at most '+MAX_PIVOT_TABLE_COLUMNS+' data columns; set max_columns accordingly',{code:'presentation-bound'});
    const fields={...pivotTable.type.inner!.fields!};
-   if(attrs.spec&&configObject(attrs.spec).fields?.some((field:Node)=>field.name==='scales'))err(attrs.spec,'Pivot Table supports title; its columns come from pivot');
+   const index=pivotTable.pivot.index;
+   const options=attrs.spec?configObject(attrs.spec).fields??[]:[];
+   for(const option of options){
+    if(!['title','formats'].includes(option.name))
+     err(option,'Unknown Pivot Table option '+option.name+'; supported options are title and formats');
+    if(option.name==='formats'){
+     for(const field of configObject(option.value).fields??[]){
+      if(field.name!==index)err(field,'Pivot Table formats can only target the index field '+index);
+     }
+    }
+   }
    const spec=attrs.spec?figureSpec(attrs.spec,fields,n,env):{};
-   for(const key of Object.keys(spec))if(!['title'].includes(key))err(attrs.spec,'Pivot Table supports title; its columns come from pivot');
+   for(const key of Object.keys(spec))if(!['title','formats'].includes(key))err(attrs.spec,'Unknown Pivot Table option '+key+'; supported options are title and formats');
    if(spec.title!==undefined&&typeof spec.title!=='string')err(attrs.spec,'Table title requires static text');
    n.checkedSpec=spec;
    return {kind:'figure'};

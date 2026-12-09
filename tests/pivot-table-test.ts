@@ -104,4 +104,32 @@ try{
  assert.equal(calls,2);
  assert.throws(()=>check(source.replace('max_columns:12','max_columns:13'),model,{host:dariHost}),/at most 12 data columns/);
  assert.throws(()=>check(source.replace('max_rows:48','max_rows:111'),model,{host:dariHost}),/<= 110/);
+
+ const day={kind:'scalar',name:'DateTimeUtc'};
+ const dateModel:ModelPort={
+  ...model,
+  datasets:{Sample:{...model.datasets.Sample,members:{...model.datasets.Sample.members,
+   hour:{...model.datasets.Sample.members.hour,type:day}}}},
+  check_type(intent,encoded){
+   const shape=model.check_type(intent,encoded);
+   return {...shape,element:{kind:'schema',fields:{...fields,hour:day}}};
+  },
+  execute(){
+   const result=model.execute(undefined,[]);
+   return {...result,columns:result.columns.map(column=>column.name==='hour'?{...column,type:'DateTimeUtc'}:column),
+    pivot:[{index:'2026-12-05T16:00:00.000Z',cells:[['d0',7]]}]};
+  }
+ };
+ const dated='data day_format = {time_zone: TimeZone("Asia/Shanghai"), date_style: DateStyle::Date};\n'+source
+  .replace('UseReport(ref=overview),LineChart', 'UseReport(ref=overview),Table(data=hourly),LineChart')
+  .replaceAll('data=hourly)', 'data=hourly, spec={formats:{hour:day_format}})');
+ const formatted=resolve(check(dated,dateModel,{host:dariHost}),sqlite(db),{},{model:dateModel});
+ assert.match(formatted.artifacts['overview.html'],/<td>2026-12-06<\/td><td>7<\/td>/);
+ assert.match(formatted.answer,/\| 2026-12-06 \| 7 \|/);
+ assert.match(formatted.dataDocument,/hour,d0\n2026-12-06,7/);
+ assert.match(formatted.dataDocument,/hour,device,rate\n2026-12-06,d0,7/);
+ assert.throws(()=>check(dated.replace('formats:{hour:day_format}', 'formats:{device:day_format}'),
+  dateModel,{host:dariHost}),/Pivot Table formats can only target the index field hour/);
+ assert.throws(()=>check(dated.replace('formats:{hour:day_format}', 'columns:[$.hour]'),
+  dateModel,{host:dariHost}),/Unknown Pivot Table option columns/);
 }finally{db.close();}

@@ -137,7 +137,7 @@ query_local! 可连续 filter、project，也可在 take 后继续处理有界�
 
 可用 `rank_columns: [desc(window_measure($.metric)), asc($.category)]` 按完整窗口内每个序列的同一模型度量选出前 `max_columns` 个序列，并列按序列键升序。数据库按该度量的定义计算窗口排名，再返回入选序列在各时间桶的度量值。SQLite 和 PostgreSQL 支持此写法。
 
-`Table(data = hourly)` 和 `LineChart(data = hourly)` 共用一次 Pivot 查询。表格以索引为首列，为整个结果中出现的每个键生成一列，最多 12 个数据列。缺测和空指标留空，零照常展示。表格回执为宽 CSV，折线图回执为长 CSV。Pivot 表格支持 `spec.title`。
+`Table(data = hourly)` 和 `LineChart(data = hourly)` 共用一次 Pivot 查询。表格以索引为首列，为整个结果中出现的每个键生成一列，最多 12 个数据列。缺测和空指标留空，零照常展示。表格回执为宽 CSV，折线图回执为长 CSV。Pivot 表格支持 `spec.title`，时间索引可用 `spec.formats` 格式化。格式键使用索引的投影列名，例如 `formats: {hour: {time_zone: TimeZone("Asia/Shanghai"), date_style: DateStyle::Date}}`。
 
 query_remote!/query_local! 共享算子的结果含义，但外部模型仍可拒绝尚未实现的组合；不能将 query_local! 的本地组合能力等同于具体模型已支持全部远端组合。
 

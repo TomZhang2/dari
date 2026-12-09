@@ -42,6 +42,8 @@
 
 使用 `rank_columns: [desc(first_last_decline($.value)), asc($.series)]` 时，按每条序列的首个有效值减末个有效值排名。只选降幅为正的序列，并列按序列键升序。入选后仍展示该序列的全部坐标，缺采点留空。
 
+`Table(data = pivot_result)` 的列由 Pivot 生成，`spec` 支持 `title` 和行索引的时间格式。若索引为 `$.day`，表格和折线图可共用 `formats: {day: date_format}`。
+
 ## 柱条图：数据形态与可加和性
 
 | 目标 | 数据形态 | 映射配置 | 堆叠 |
