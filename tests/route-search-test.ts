@@ -39,3 +39,16 @@ const dense=graph([...denseNodes,'waypoint','end'],[
 const incomplete=routePoints(dense,{...query,from:'datasets/n1'});
 assert.equal(incomplete.status,'search_incomplete');
 assert.deepEqual(incomplete.paths,[]);
+
+const pon = graph(['alarm','pon','olt','tenant'], [['alarm','tenant'], ['tenant','olt'], ['alarm','pon']]);
+const predicate = {member:'pon_class', equals:'ic::PonClass::Olt'};
+pon.virtualSubDatasets = new Map([['olt', {dataset:'olt', parent:'pon', predicate}]]);
+const toOlt = routePoints(pon,{from:'datasets/alarm',to:'datasets/olt'});
+assert.equal(toOlt.to,'datasets/olt');
+assert.deepEqual(toOlt.paths.map(path=>({nodes:path.nodes,filters:path.filters})),[
+  {nodes:['datasets/alarm','datasets/pon'],filters:[{endpoint:'to',predicate}]},
+  {nodes:['datasets/alarm','datasets/tenant','datasets/olt'],filters:undefined}
+]);
+assert.deepEqual(routePoints(pon,{from:'datasets/olt',to:'datasets/alarm'}).paths[0].filters,[
+  {endpoint:'from',predicate}
+]);

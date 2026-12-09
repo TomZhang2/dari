@@ -40,6 +40,7 @@ export interface RetrievalIndex {
 export interface IndexWorkspace {
   publishedKnowledge?: unknown;
   abstractDatasetUnions?: unknown;
+  virtualSubDatasets?: unknown;
   presentationItems?: unknown;
   settings: Settings;
   runner: Runner | null;
@@ -65,6 +66,24 @@ export async function buildRetrievalIndex(entry: IndexWorkspace, sha: string, lo
       unions.set(union.id, {id:union.id, names:union.names, datasets:[...new Set(union.datasets)]});
     }
     index.knowledge.abstractDatasetUnions = unions;
+  }
+  if (entry.virtualSubDatasets !== undefined) {
+    const declarations = entry.virtualSubDatasets;
+    if (!Array.isArray(declarations)) throw new Error('Invalid virtual subdatasets');
+    const subsets = new Map();
+    for (const declaration of declarations) {
+      if (!isRecord(declaration) || typeof declaration.dataset !== 'string' ||
+          typeof declaration.parent !== 'string' || declaration.dataset === declaration.parent ||
+          !Object.hasOwn(index.knowledge.datasets, declaration.dataset) ||
+          !Object.hasOwn(index.knowledge.datasets, declaration.parent) ||
+          !isRecord(declaration.predicate) || typeof declaration.predicate.member !== 'string' ||
+          !/^[A-Za-z_][A-Za-z_0-9]*$/.test(declaration.predicate.member) ||
+          typeof declaration.predicate.equals !== 'string' ||
+          !/^[A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_][A-Za-z_0-9]*)+$/.test(declaration.predicate.equals) ||
+          subsets.has(declaration.dataset)) throw new Error('Invalid virtual subdataset declaration');
+      subsets.set(declaration.dataset, declaration);
+    }
+    index.knowledge.virtualSubDatasets = subsets;
   }
   log(`[dari] build-time knowledge ${sha} · ${index.keys.size} facts`);
   return index;

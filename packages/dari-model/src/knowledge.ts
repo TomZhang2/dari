@@ -21,6 +21,7 @@ const INDEX_BY_ARTIFACT = new Map<string, RetrievalIndex>();
 export interface WorkspaceEntry {
   publishedKnowledge?: unknown;
   abstractDatasetUnions?: unknown;
+  virtualSubDatasets?: unknown;
   presentationItems?: unknown;
   presentationHash?: string;
   root: string;
@@ -92,6 +93,7 @@ export function createKnowledge({ ctx, log, config }: {
     if (presentationBytes !== undefined && !(metadata !== null && Object.hasOwn(metadata, 'ontology.knowledge'))) throw new Error('External knowledge presentation requires initialization-published knowledge');
     const entry: WorkspaceEntry = {
       abstractDatasetUnions: metadata?.["ontology.abstract_dataset_unions"],
+      virtualSubDatasets: metadata?.["ontology.virtual_subdatasets"],
       ...(metadata !== null && Object.hasOwn(metadata, 'ontology.knowledge') ? { publishedKnowledge: metadata['ontology.knowledge'] } : {}),
       ...(presentationBytes === undefined ? {} : { presentationItems: JSON.parse(presentationBytes.toString('utf8')), presentationHash: createHash('sha256').update(presentationBytes).digest('hex') }),
       root,

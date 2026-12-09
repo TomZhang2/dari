@@ -2,7 +2,7 @@ import {encodePart} from './knowledge-graph.ts';
 import {knowledgePoints} from './point-knowledge.ts';
 import {knowledgeNode,semanticId} from './semantic-id.ts';
 import {lexicalQuery,matchLexical} from './knowledge-match.ts';
-import type {SemanticGraph} from './knowledge-graph.ts';
+import type {SemanticGraph,VirtualSubDataset} from './knowledge-graph.ts';
 
 const record=(v:unknown):v is Record<string,any>=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const compare=(a:string,b:string)=>a<b?-1:a>b?1:0;
@@ -57,7 +57,36 @@ export function searchPoints(graph:SemanticGraph,args:Record<string,any>){
 }
 
 type Edge={from:string;to:string;relation:string;cardinality:Record<string,unknown>|null;key:unknown;guard:unknown;from_role?:string;to_role?:string};
+type Path={nodes:string[];edges:Edge[];filters?:{endpoint:'from'|'to';predicate:VirtualSubDataset['predicate']}[]};
 export function routePoints(graph:SemanticGraph,args:Record<string,any>){
+  const direct=findRoutes(graph,args);
+  const subset=(id:string)=>id.startsWith('datasets/')
+    ?graph.virtualSubDatasets?.get(decodeURIComponent(id.slice('datasets/'.length)))
+    :undefined;
+  const from=subset(direct.from),to=subset(direct.to);
+  const alternatives:Path[]=[];
+  let incomplete=false,truncated=direct.truncated;
+  for(const [start,end] of [[undefined,to],[from,undefined],...(from&&to?[[from,to] as const]:[])] as const){
+    if(!start&&!end)continue;
+    const routes=findRoutes(graph,{
+      ...args,
+      from:start?'datasets/'+encodePart(start.parent):direct.from,
+      to:end?'datasets/'+encodePart(end.parent):direct.to
+    });
+    const filters:NonNullable<Path['filters']>=[];
+    if(start)filters.push({endpoint:'from',predicate:start.predicate});
+    if(end)filters.push({endpoint:'to',predicate:end.predicate});
+    for(const path of routes.paths)alternatives.push({...path,filters});
+    truncated ||= routes.truncated;
+    incomplete ||= routes.status==='search_incomplete';
+  }
+  // Keep a declared parent route visible even when ordinary paths fill the limit.
+  const paths=[...direct.paths.slice(0,alternatives.length?19:20),...alternatives]
+    .sort((a,b)=>a.edges.length-b.edges.length).slice(0,20);
+  return {...direct,paths,truncated:truncated||direct.paths.length+alternatives.length>20,
+    status:paths.length?'connected' as const:incomplete?'search_incomplete' as const:direct.status};
+}
+function findRoutes(graph:SemanticGraph,args:Record<string,any>){
   if(Object.keys(args).some(k=>!['from','to','via'].includes(k))||typeof args.from!=='string'||typeof args.to!=='string')throw new Error('routes requires from and to root IDs');
   if(args.via!==undefined&&(!Array.isArray(args.via)||args.via.some((id:unknown)=>typeof id!=='string')))throw new Error('routes via must be an ordered array of Dataset/Entity root IDs');
   const index=knowledgePoints(graph),maxPaths=20;
@@ -85,7 +114,6 @@ export function routePoints(graph:SemanticGraph,args:Record<string,any>){
     for(const [a,b] of [[from,to],[to,from]]){const list=adjacency.get(a)??[];list.push({to:b,edge});adjacency.set(a,list);}
   }
   for(const list of adjacency.values())list.sort((a,b)=>compare(a.edge.relation,b.edge.relation)||compare(a.to,b.to));
-  type Path={nodes:string[];edges:Edge[]};
   const paths:Path[]=[];
   const result=(status:'connected'|'not_connected'|'search_incomplete')=>({
     from:args.from as string,to:args.to as string,via,

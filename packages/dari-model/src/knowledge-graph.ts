@@ -8,7 +8,13 @@ export interface AbstractDatasetUnion {
   names: string[];
   datasets: string[];
 }
+export interface VirtualSubDataset {
+  dataset: string;
+  parent: string;
+  predicate: {member: string; equals: string};
+}
 export interface SemanticGraph {
+  virtualSubDatasets?: ReadonlyMap<string, VirtualSubDataset>;
   abstractDatasetUnions?: ReadonlyMap<string, AbstractDatasetUnion>;
   entities?: Record<string, Record<string, unknown>>;
   dimension_groups?: Record<string, Record<string, unknown>>;
