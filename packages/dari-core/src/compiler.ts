@@ -432,6 +432,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     suggestion:'若需保留关联双方并按一侧统计另一侧的记录数，先对两个节点分别使用 group_by_identity，投影双方的身份键，再按统计主体分组，对被计数一侧的身份键使用 count_distinct。若关联只用于筛选，使用 exists 保留度量来源的行粒度。'
    });
   }
+  if(/^union_all branch .* is aggregated before device alignment/.test(message))return new Fault(message,focus?.start??query.at,{
+   stage:'model',code:'union-alignment-grain',end:focus?.end,
+   reason:'该分支已按关联结果聚合，cast_as 需要设备身份粒度的模型源。'
+  });
   if(/^union_all branch .*requires cast_as/.test(message))return new Fault(message,focus?.start??query.at,{
    stage:'model',code:'union-alignment',suggestion:'设备列使用同一个 cast_as 目标后再投影。cast_as 后只能引用目标公开成员。若要合并关联实体，使用 connect 后直接投影同一目标数据集的相同成员，并对齐列名和顺序。'
   });
@@ -1045,7 +1049,29 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     steps.push({kind:'filter',predicate:{kind:'binary',op:predicate.op,left,right:{kind:'call',name:'avg',args}}});
    }else if(['filter','project'].includes(step.name)){
     if(step.args.length!==1)err(step,step.name+' requires one expression');
-    steps.push(step.name==='filter'?{kind:'filter',predicate:expression(step.args[0])}:{kind:'project',value:expression(step.args[0])});
+    const value=expression(step.args[0]);
+    if(step.name==='filter'){
+     const checkNullFilter=(predicate:QueryExprType|undefined):void=>{
+      if(!predicate)return;
+      if(predicate.kind==='binary'&&['&&','||'].includes(predicate.op)){
+       checkNullFilter(predicate.left);checkNullFilter(predicate.right);return;
+      }
+      if(predicate.kind==='unary'&&predicate.op==='!'){checkNullFilter(predicate.value);return;}
+      if(predicate.kind==='call'&&predicate.name==='unwrap_or'){checkNullFilter(predicate.args[0]);return;}
+      if(predicate.kind!=='call'||!['is_some','is_none'].includes(predicate.name))return;
+      const [operand]=predicate.args;
+      if(operand?.kind==='member'&&operand.member.kind==='dimension'&&operand.member.capabilities?.filters.length===0){
+       const node=modelLocations.get(predicate)??step.args[0];
+       const label=nodes[operand.node].dataset.symbol+'::'+operand.member.symbol;
+       err(node,'Dimension '+label+' does not support filtering',{
+        code:'model-filter-operation',end:node.end,
+        reason:label+(operand.member.capabilities.groupable?' 可分组，筛选未授权。':' 未发布筛选操作。')
+       });
+      }
+     };
+     checkNullFilter(value);
+     steps.push({kind:'filter',predicate:value});
+    }else steps.push({kind:'project',value});
    }else if(step.name==='group_by_identity'){
     const value=step.args[0];
     if(step.args.length!==1||value.k!=='ref'||value.path.length!==1||!aliases.has(value.path[0]))err(step,'group_by_identity requires a bound model node');
