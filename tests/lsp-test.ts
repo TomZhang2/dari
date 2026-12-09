@@ -101,3 +101,37 @@ attributeServer.handle('textDocument/didOpen',{textDocument:{uri,text:wrongAttri
 const located=attributeMessages.at(-1).diagnostics;assert.equal(located.length,1);
 assert.deepEqual(located[0].range.start,positionAt(wrongAttribute,wrongAttribute.indexOf('spec1')));
 assert.deepEqual(located[0].range.end,positionAt(wrongAttribute,wrongAttribute.indexOf('spec1')+5));
+
+const unionSymbol='demo::DEVICE_ALL';
+const castType='demo::DeviceBase';
+const concrete=model.datasets['demo::DeviceKpi'];
+const second={...concrete,id:'second',symbol:'demo::SECOND'};
+const unionModel={
+ ...model,
+ datasets:{...model.datasets,[second.symbol]:second},
+ castTargets:new Map([[castType,{sources:[concrete.symbol,second.symbol],
+  dimensions:[{name:'name',type_name:'String'},{name:'vendor',type_name:'Option(String)'}],measures:[]}]]),
+ abstractDatasetUnions:new Map([[unionSymbol,{id:unionSymbol,rowType:castType,names:[],
+  datasets:[concrete.id,second.id],
+  members:[
+   {dataset:concrete.id,fields:[['name','name'],['vendor','name']] as [string,string][]},
+   {dataset:second.id,fields:[['name','name']] as [string,string][]}
+  ]}]])
+};
+const unionServer=new LanguageServer({checker:unionModel});
+function unionEditor(method:string,source:string,at:number):any{
+ unionServer.handle('textDocument/didOpen',{textDocument:{uri,text:source,version:1}});
+ return unionServer.handle('textDocument/'+method,{textDocument:{uri},position:positionAt(source,at)});
+}
+const editorItems=unionEditor('completion','',0).items.map((item:{label:string})=>item.label);
+for(const label of ['pivot','include_empty','truncate','truncate_per','device_count','calendar_period',unionSymbol,castType])assert(editorItems.includes(label),label);
+assert(!editorItems.includes('take'));
+const unionSource=(members:string)=>'data rows=query_remote! {let d=from('+unionSymbol+members+');d |> project({name:d.})};answer tree! {Answer []};';
+for(const [members,expected] of [['','Option(String)'],[', demo::DeviceKpi','String'],[', demo::SECOND',undefined]]){
+ const source=unionSource(members);
+ const result=unionEditor('completion',source,source.indexOf('name:d.')+7);
+ assert.equal(result.items.find((item:{label:string})=>item.label==='vendor')?.detail,expected);
+ assert(result.items.some((item:{label:string})=>item.label==='name'));
+}
+const unionHover=unionSource('');
+assert.match(unionEditor('hover',unionHover,unionHover.indexOf(unionSymbol)+4).contents.value,/AbstractDatasetUnion/);

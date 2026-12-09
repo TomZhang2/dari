@@ -1,7 +1,8 @@
 import {findDataset,type ModelCheckPort} from './model.ts';
+import type {Type} from './compiler.ts';
 import {Fault,type Node} from './syntax.ts';
 
-export function lowerAbstractUnion(query:Node,model:ModelCheckPort):Node {
+export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alias:string,type:Type)=>void):Node {
  const binding=query.bindings.find((entry:Node)=>model.abstractDatasetUnions?.get(entry.value.args?.[0]?.path?.[0])?.members);
  if(!binding)return query;
  const [source,...selection]=binding.value.args as Node[];
@@ -15,6 +16,22 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort):Node {
   return members.find(member=>member.dataset===dataset?.id)??fail(node,'Select a concrete member of '+union.id);
  }):members;
  if(new Set(selected).size!==selected.length)fail(source,'Select each member of '+union.id+' at most once');
+ const sources=new Map(Object.values(model.datasets).map(dataset=>[dataset.id,dataset]));
+ const mappings=selected.map(member=>new Map(member.fields));
+ const fieldsByName:Record<string,Type>=Object.create(null);
+ for(const {name,type_name:typeName} of model.castTargets?.get(union.rowType??'')?.dimensions??[]){
+  const sourceTypes=selected.map((member,index)=>sources.get(member.dataset)?.members[mappings[index].get(name)??'']?.type);
+  if(!mappings.some(mapping=>mapping.has(name)))continue;
+  const nameWithoutOption=typeName.replace(/^Option\((.+)\)$/,'$1');
+  const declared=model.types?.[nameWithoutOption]??Object.values(model.types??{}).find(t=>
+   t.modelLogical==='types/'+encodeURIComponent(nameWithoutOption));
+  const observed=sourceTypes.find((type):type is Type=>!!type);
+  const base=declared??(observed?.kind==='option'?observed.inner:observed)??{kind:'scalar',name:nameWithoutOption};
+  const nullable=mappings.some(mapping=>!mapping.has(name))||sourceTypes.some(type=>type?.kind==='option')||
+   (!observed&&typeName.startsWith('Option('));
+  fieldsByName[name]=nullable?{kind:'option',inner:base}:base;
+ }
+ observe(binding.name,{kind:'schema',fields:fieldsByName});
  const projectionIndex=query.steps.findIndex((step:Node)=>step.name==='project');
  const projection=query.steps[projectionIndex];
  if(projection?.args.length!==1||projection.args[0].k!=='object')
@@ -25,7 +42,6 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort):Node {
   if((filters.includes(step)?step.name!=='filter':!['order_by','top','truncate'].includes(step.name)))
    fail(step,'Use filter before project and order_by with top or truncate after project on '+union.id);
  }
- const mappings=selected.map(member=>new Map(member.fields));
  const fields=projection.args[0].fields.map((field:Node)=>{
   const value=field.value;
   if(value.k!=='ref'||value.path.length!==2||value.path[0]!==binding.name)
@@ -37,7 +53,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort):Node {
  });
  const projected={...projection,args:[{...projection.args[0],fields}]};
  const branches=selected.map((member,index)=>{
-  const dataset=Object.values(model.datasets).find(dataset=>dataset.id===member.dataset)!;
+  const dataset=sources.get(member.dataset)!;
   const mapping=mappings[index];
   function lowerPredicate(node:Node):Node{
    if(node.k==='ref'&&node.path[0]===binding.name){

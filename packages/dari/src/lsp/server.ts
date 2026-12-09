@@ -1,4 +1,4 @@
-import {analyze,show,type Program,type Type, type CheckOptions} from '@local/dari-core';
+import {analyze,show,editorFunctions,type Program,type Type, type CheckOptions} from '@local/dari-core';
 import {builtinTypes,contextSelectors,builtinComponents,commonAttributes,tokenize,Fault,type Token} from '@local/dari-core';
 import type {Integration} from '../integration.ts';
 import {offsetAt,positionAt,rangeAt,type Position} from './protocol.ts';
@@ -7,7 +7,6 @@ import {formatType,renderDataHover,renderHover,renderTypeHover,trimText,type Hov
 type Entry={name:string;at:number;end:number;visible:number;scope:number;scopeEnd:number;kind:string};
 type Document={uri:string;text:string;version:number;program?:Program;entries:Entry[]};
 const keywords=['data','type','report','answer','let','query_local!','query_remote!','tree!','context!','do','if','else','Some','None','True','False'];
-const functions=['from','cast_as','project','filter','group_by','group_by_identity','order_by','asc','desc','top','take','take_opt','connect','exists','pair','join','left_join','semi_join','anti_join','union','union_all','intersect','except','distinct','top_per','count','count_distinct','sum','avg','min','max','lookup!','unwrap_or!','deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference','round','concat','case_when','contains','not_contains','starts_with','ends_with','in_subnet','not_in_subnet','to_datetime_utc','to_epoch_millis','to_datetime_tz','utc_bucket','calendar_bucket','date_of','month_of','year_of','day_of','week_of','date_range','at_zone'];
 const typeConstructors:Record<string,string>={Schema:'Schema({field: Type, ...})：具名记录类型',Table:'Table(Schema({...}))：表类型',Option:'Option(T)：可空标量或可选行类型'};
 const components=Object.keys(builtinComponents);
 function entries(source:string):Entry[]{
@@ -100,6 +99,13 @@ export class LanguageServer {
    if(type)return {contents:renderDataHover(word.name,formatType(type)),range};
    if(published)return {contents:renderTypeHover(word.name,formatType(published.fields?published:published.inner??published)),range};
    if(!type&&Object.hasOwn(typeConstructors,word.name))return reply({signature:word.name,description:typeConstructors[word.name]});
+   const union=model?.abstractDatasetUnions?.get(word.name);
+   if(union)return reply({
+    signature:union.rowType?union.id+': AbstractDatasetUnion('+union.rowType+')':'AbstractDatasetUnion '+union.id,
+    details:union.datasets.map(id=>Object.values(model!.datasets).find(member=>member.id===id)?.symbol??id)
+   });
+   const cast=model?.castTargets?.get(word.name);
+   if(cast)return reply({signature:'cast_as('+word.name+')',details:cast.dimensions.map(d=>'`'+d.name+'`：`'+d.type_name+'`')});
    if(dataset)return reply({signature:dataset.rowType?dataset.symbol+': Dataset('+dataset.rowType+')':'Dataset '+dataset.symbol,details:Object.entries(dataset.members).map(([name,m])=>'`'+name+'`：`'+formatType(m.type)+'`')});
    return null;
   }
@@ -134,10 +140,14 @@ export class LanguageServer {
   }
   const model=this.integration.checker,items=new Map<string,any>();
   const add=(label:string,kind:number,detail?:string)=>items.set(label,{label,kind,detail});
-  keywords.forEach(name=>add(name,14));functions.forEach(name=>add(name,3));Object.keys(typeConstructors).forEach(name=>add(name,7));
+  keywords.forEach(name=>add(name,14));[...editorFunctions,...Object.keys(this.integration.options?.host?.functions??{})].forEach(name=>add(name,3));Object.keys(typeConstructors).forEach(name=>add(name,7));
   [...components,...this.integration.options?.host?.components??[]].forEach(name=>add(name,7));
   visible(doc,at).forEach(e=>add(e.name,e.kind==='type'?7:6,typeOf(doc,e.name,at)?show(typeOf(doc,e.name,at)!):e.kind));
   Object.values(model?.datasets??{}).forEach(dataset=>add(dataset.symbol,6,dataset.rowType?'Dataset('+dataset.rowType+')':'Dataset'));
+  for(const union of model?.abstractDatasetUnions?.values()??[]){
+   if(union.members)add(union.id,6,union.rowType?'AbstractDatasetUnion('+union.rowType+')':'AbstractDatasetUnion');
+  }
+  for(const name of model?.castTargets?.keys()??[])add(name,7,'cast_as');
   Object.keys(model?.relations??{}).forEach(name=>add(name,6,'Relation'));
   add('Context',9,'context! 选择器命名空间');
   for(const [name,c]of Object.entries(contextSelectors))add(name,20,show(c.type));

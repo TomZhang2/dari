@@ -16,6 +16,16 @@ import {MAX_RESULT_ROWS,MAX_PRESENTATION_ROWS,MAX_PIVOT_TABLE_COLUMNS,type Plan,
 export type {Plan} from './plan.ts';
 import {primaryCodecs} from './primary-codecs.ts';
 import type {HostPort} from './host.ts';
+export const editorFunctions=[
+ 'from','cast_as','project','filter','group_by','group_by_identity','order_by','asc','desc',
+ 'top','truncate','take_opt','connect','exists','pair','join','left_join','semi_join','anti_join',
+ 'union','union_all','intersect','except','distinct','top_per','truncate_per','pivot','include_empty',
+ 'input','table','count','count_distinct','device_count','sum','avg','min','max','lookup!','unwrap_or!',
+ 'deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference',
+ 'round','concat','case_when','contains','not_contains','starts_with','ends_with','in_subnet','not_in_subnet',
+ 'to_datetime_utc','to_epoch_millis','to_datetime_tz','utc_bucket','calendar_bucket',
+ ...Object.keys(calendarFunctions)
+];
 export type Type={kind:string;name?:string;modelLogical?:string;displayName?:string;semantic?:string;presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
 export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;plan?:Plan;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;includeTotal?:boolean;parameters?:Node[];result?:ResultContract};
 export type CheckedReference={at:number;path:string[];type:Type;rootType:Type;symbol?:string};
@@ -829,9 +839,28 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  }
  function hasAggregate(n:Node):boolean{return n.k==='unary'&&hasAggregate(n.value)||n.k==='call'&&(['count','sum','avg','min','max'].includes(n.name)||n.args.some(hasAggregate))||n.k==='binary'&&(hasAggregate(n.left)||hasAggregate(n.right));}
  function checkGrouped(n:Node,inside:boolean,keys:Set<string>){if(n.k==='unary')checkGrouped(n.value,inside,keys);if(n.k==='ref'&&!inside&&!keys.has(n.path.join('.'))&&!keys.has(n.path[0]))err(n,'Ungrouped column '+expressionHint(n),{code:'ungrouped-column',reason:'聚合投影中的普通字段必须是当前输入的分组键；let 绑定的计划不会修改原始输入',suggestion:'若已定义 let g = rows |> group_by({...})，从 g |> project({...}) 继续，并通过 g 引用分组键；否则先按业务口径声明 group_by，或仅投影聚合值'});if(n.k==='call'){const agg=['count','sum','avg','min','max'].includes(n.name);if(inside&&agg)err(n,'Nested aggregates are unsupported');for(const a of n.args)checkGrouped(a,inside||agg,keys);}if(n.k==='binary'){checkGrouped(n.left,inside,keys);checkGrouped(n.right,inside,keys);}}
+ function visitEditorRefs(nodes:Node[],observe:(ref:Node)=>void):void{
+  for(const node of nodes){
+   if(node.k==='ref')observe(node);
+   else if(node.k==='call')visitEditorRefs(node.args,observe);
+   else if(node.k==='object')visitEditorRefs(node.fields.map((field:Node)=>field.value),observe);
+   else if(node.k==='array')visitEditorRefs(node.items,observe);
+   else if(node.k==='binary')visitEditorRefs([node.left,node.right],observe);
+   else if(node.k==='unary')visitEditorRefs([node.value],observe);
+  }
+ }
  function modelQuery(n:Node,parameters:Node[]):IntentType {
   if(!model)err(n,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'当前只完成本地检查，远端结果类型尚未由模型证明',suggestion:'配置实现 ModelCheckPort 的集成模块，再进行完整检查'});
-  n=lowerAbstractUnion(n,model!);
+  n=lowerAbstractUnion(n,model!,(alias,rootType)=>{
+   for(const binding of n.editorBindings??[]){
+    if(binding.path[0]===alias)p.references.push({at:binding.at,path:binding.displayPath,type:rootType,rootType});
+   }
+   visitEditorRefs(n.steps,ref=>{
+    if(ref.path[0]!==alias)return;
+    const type=ref.path.length===1?rootType:rootType.fields?.[ref.path[1]];
+    if(type)p.references.push({at:ref.at,path:ref.displayPath??ref.path,type,rootType});
+   });
+  });
   const branches:IntentType[]|undefined=n.branches?.map((branch:Node)=>modelQuery(branch,parameters));
   const nodes:IntentType['nodes']=[];
   const aliases=new Map<string,number>();
@@ -1602,6 +1631,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const type=b.path[0]==='out'?shape.element:node?{kind:'schema',fields:Object.fromEntries(Object.entries(node.dataset.members).map(([key,m])=>[key,m.type]))} as Type:undefined;
     if(type)p.references.push({at:b.at,path:b.displayPath,type,rootType:type});
    }
+   visitEditorRefs(d.value.steps,ref=>{
+    if(ref.path[0]!=='out'||!ref.displayPath)return;
+    const type=ref.path.length===1?shape.element:shape.element.fields?.[ref.path[1]];
+    if(type)p.references.push({at:ref.at,path:ref.displayPath,type,rootType:shape.element});
+   });
    const pivot=intent.steps.find(s=>s.kind==='pivot');
    if(pivot?.kind==='pivot'){
     const wanted=pivot.options,actual=shape.pivot;

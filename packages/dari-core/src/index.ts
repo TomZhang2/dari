@@ -1,4 +1,4 @@
-export {builtinTypes,contextSelectors,check,analyze,show,same,optional,present,projectionType} from './compiler.ts';
+export {editorFunctions,builtinTypes,contextSelectors,check,analyze,show,same,optional,present,projectionType} from './compiler.ts';
 export type {Type,Program,Binding,CheckOptions,CheckedReference} from './compiler.ts';
 export {resolve,validateClientTimeZone} from './runtime.ts';
 export type {DatabasePort,SqlRow,LocalColumn} from './database.ts';
