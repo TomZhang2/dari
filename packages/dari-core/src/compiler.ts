@@ -387,7 +387,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    reason:'同一根节点身份可能对应多条关联记录，投影结果的每行粒度会变化。',
    suggestion:'只按对端条件筛选时用 exists(Relation, from_node, to_node, peer_predicate)。若每行应代表一对关联身份，可尝试分别按两侧身份分组，并通过模型检查确认投影有效。'
   });
-  if(message.startsWith('graph measure source may be multiplied by a joined relation'))return new Fault(message,focus?.start??query.at,{stage:'model',code:'relation-grain',reason:'关联可能使聚合来源的同一行被重复计入',suggestion:'如果关联只用于筛选根节点，使用 exists(Relation, from_node, to_node, peer_predicate)，再投影根节点的度量'});
+  if(message.startsWith('graph measure source may be multiplied by a joined relation')){
+   const relationId=/joined relation: (\S+)$/.exec(message)?.[1];
+   const relation=Object.values(model?.relations??{}).find(candidate=>candidate.id===relationId);
+   const label=relation?.symbol??relationId;
+   return new Fault(label?'关联 '+label+' 可能重复展开度量来源行':'关联可能重复展开度量来源行',focus?.start??query.at,{
+    stage:'model',code:'relation-grain',
+    reason:'当前分组中，同一条度量来源记录可能通过关联匹配多次，聚合结果可能偏离预期。',
+    suggestion:'若需保留关联双方并按一侧统计另一侧的记录数，先对两个节点分别使用 group_by_identity，投影双方的身份键，再按统计主体分组，对被计数一侧的身份键使用 count_distinct。若关联只用于筛选，使用 exists 保留度量来源的行粒度。'
+   });
+  }
   if(/^union_all branch .*requires cast_as/.test(message))return new Fault(message,focus?.start??query.at,{
    stage:'model',code:'union-alignment',suggestion:'设备列使用同一个 cast_as 目标后再投影。cast_as 后只能引用目标公开成员。若要合并关联实体，使用 connect 后直接投影同一目标数据集的相同成员，并对齐列名和顺序。'
   });
@@ -1144,12 +1153,27 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   try{validateTimeFormat(type,sample);}catch(e){err(n,(e as Error).message);}
   return {sample,checked};
  }
- function figureSpec(n:Node,fields:Record<string,Type>,owner:Node,env:Record<string,Type>):Record<string,unknown>{
+ function figureSpec(n:Node,fields:Record<string,Type>,owner:Node,env:Record<string,Type>,pivotAxes?:{axes:Record<string,string>;details:FaultDetails}):Record<string,unknown>{
   const object=configObject(n);
   if(object.k!=='object')return constant(n,fields,owner.name+'.spec');
   const formatFields=object.fields.filter((f:Node)=>f.name==='formats');
   if(formatFields.length>1)err(formatFields[1],'Duplicate presentation option formats');
-  const spec=constant({...object,fields:object.fields.filter((f:Node)=>!['formats','value_labels'].includes(f.name))},fields,owner.name+'.spec');
+  const spec=Object.fromEntries(settle(
+   object.fields.filter((field:Node)=>!['formats','value_labels'].includes(field.name)),
+   (field:Node)=>{
+    const axis=pivotAxes&&Object.hasOwn(pivotAxes.axes,field.name)?pivotAxes.axes[field.name]:undefined;
+    let value;
+    try{value=constant(field.value,fields,owner.name+'.spec.'+field.name);}
+    catch(error){
+     if(axis&&error instanceof Fault)
+      err(field.value,'Pivot LineChart '+field.name+' requires $.'+axis,pivotAxes!.details);
+     throw error;
+    }
+    if(axis&&value!==axis)
+     err(field.value,'Pivot LineChart '+field.name+' must use $.'+axis,pivotAxes!.details);
+    return [field.name,value];
+   }
+  ));
   if(formatFields.length){
    const formats=configObject(formatFields[0].value);if(formats.k!=='object')err(formats,'formats requires field names mapped to time formats');
    const checked:Record<string,unknown>={},samples:Record<string,TimeFormat>={};
@@ -1290,6 +1314,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    name=source.binding;
   }
  }
+ function pivotLineDetails(pivot:import('./model.ts').PivotOptions,dataName:string):FaultDetails{
+  return {
+   code:'pivot-line-axes',
+   reason:'当前 Pivot 的横轴为 $.'+pivot.index+'，序列键为 $.'+pivot.columns+'，数值为 $.'+pivot.values+'。',
+   suggestion:'使用 LineChart(data = '+dataName+') 自动沿用这三个字段，或在 spec 中显式声明 x、series 和 value。'
+  };
+ }
  function tree(n:Node,env:Record<string,Type>={}):Type{
   const contract=componentContract(n.name,p.host);
   const checked:CheckedTreeNode={at:n.at,name:n.name,contract,attributes:n.attrs.map((a:Node)=>({at:a.at,name:a.name}))};p.treeNodes.push(checked);
@@ -1329,21 +1360,35 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   if(p.host?.components.includes(n.name)){
    if(n.children.length)err(n,'Figure component cannot have children');
-   const binding=(key:string)=>{const ref=attrs[key];if(ref?.k!=='ref'||ref.path.length!==1)err(ref??n,key+' requires a Table declaration reference');const b=p.bindings.get(ref.path[0]);if(!b&&failed.has(ref.path[0]))throw new UpstreamTypeUnavailable();if((b?.type.kind!=='table'&&!(key==='data'&&n.name==='LineChart'&&b?.type.kind==='pivot'))||b.type.inner?.kind!=='schema')err(ref,key+' requires Table(Schema) or a LineChart pivot');attributeType(key,b!.type);return b!;};
+   const binding=(key:string)=>{
+    const ref=attrs[key];
+    if(ref?.k!=='ref'||ref.path.length!==1)err(ref??n,key+' requires a Table declaration reference');
+    const data=p.bindings.get(ref.path[0]);
+    if(!data&&failed.has(ref.path[0]))throw new UpstreamTypeUnavailable();
+    if((data?.type.kind!=='table'&&!(key==='data'&&n.name==='LineChart'&&data?.type.kind==='pivot'))||data.type.inner?.kind!=='schema'){
+     if(key==='data'&&data?.pivot)
+      err(ref,n.name+' cannot use Pivot input',pivotLineDetails(data.pivot,ref.path[0]));
+     err(ref,key+' requires Table(Schema) or a LineChart pivot');
+    }
+    attributeType(key,data!.type);return data!;
+   };
    const checkpoint=diagnostics.checkpoint();
-   const allowed=['data','nodes','spec',...(attrs.spec?[]:['x','value','series','title','style','layout','value_min','unit','x_label','value_label','formats','x_axis'])];
-   settle(n.attrs,(attribute:Node)=>{if(!allowed.includes(attribute.name))err(attribute,'Unknown figure attribute '+attribute.name+' on '+n.name+'; chart configuration belongs in spec = {...}');});
    const data=binding('data'),nodes=attrs.nodes?binding('nodes'):undefined,fields={...data.type.inner!.fields!};
+   const pivotAxes=data.pivot?{
+    axes:{x:data.pivot.index,series:data.pivot.columns,value:data.pivot.values},
+    details:pivotLineDetails(data.pivot,attrs.data.path[0])
+   }:undefined;
+   const allowed=['data','nodes','spec',...(attrs.spec?[]:['x','value','series','title','style','layout','value_min','unit','x_label','value_label','formats','x_axis'])];
+   settle(n.attrs,(attribute:Node)=>{
+    if(!allowed.includes(attribute.name))
+     err(attribute,'Unknown figure attribute '+attribute.name+' on '+n.name+'; chart configuration belongs in spec = {...}',pivotAxes?.details);
+   });
    const dataBound=presentationBound('data',data);
    if(dataBound)finding(dataBound);
    if(nodes){const nodesBound=presentationBound('nodes',nodes);if(nodesBound)finding(nodesBound);}
-   const spec=attrs.spec?figureSpec(attrs.spec,fields,n,env):figureSpec({k:'object',at:n.at,fields:Object.entries(attrs).filter(([key])=>!['data','nodes'].includes(key)).map(([name,value])=>({k:'field',name,value,at:value.at}))},fields,n,env);
-   if(data.pivot){
-    for(const [option,field] of [['x',data.pivot.index],['series',data.pivot.columns],['value',data.pivot.values]]){
-     if(spec[option]!==undefined&&spec[option]!==field)err(attrs.spec??n,'Pivot LineChart '+option+' must use '+field);
-     spec[option]=field;
-    }
-   }
+   const specification=attrs.spec??{k:'object',at:n.at,fields:Object.entries(attrs).filter(([key])=>!['data','nodes'].includes(key)).map(([name,value])=>({k:'field',name,value,at:value.at}))};
+   const spec=figureSpec(specification,fields,n,env,pivotAxes);
+   if(pivotAxes)Object.assign(spec,pivotAxes.axes);
    try{p.host.checkFigure(n.name,spec,fields,nodes?.type.inner!.fields);}catch(e){finding(new Fault((e as Error).message,attrs.spec?.at??n.at));}
    if(diagnostics.hasErrors(checkpoint))throw new UpstreamTypeUnavailable();
    n.checkedSpec=spec;n.checkedFields=fields;

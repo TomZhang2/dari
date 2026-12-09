@@ -62,6 +62,8 @@ console.log('Model repairs: located grouping guidance, stable identity versus re
 const detail=rejected(ungrouped,'graph raw projection crosses a multiplying relation; declare row_grain association for explicit relationship rows, or use correlated EXISTS to retain root row grain');
 assert.equal(detail.code,'relation-detail-grain');
 assert.match(detail.suggestion!,/两侧身份/);
-const aggregate=rejected(ungrouped,'graph measure source may be multiplied by a joined relation; use correlated EXISTS for qualification');
+const aggregate=rejected(ungrouped,'graph measure source may be multiplied by a joined relation: peer','a.cpu_usage');
 assert.equal(aggregate.code,'relation-grain');
-assert.match(aggregate.suggestion!,/度量/);
+assert.equal(aggregate.expression,'a.cpu_usage');
+assert.match(aggregate.message,/demo::Peer/);
+assert.match(aggregate.suggestion!,/group_by_identity.*count_distinct.*exists/);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {check, resolve, proofTarget, type ModelPort} from '../packages/dari-core/src/index.ts';
+import {analyze, check, resolve, proofTarget, type ModelPort} from '../packages/dari-core/src/index.ts';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 import {sqlite} from '../packages/dari/src/adapters/sqlite.ts';
 
@@ -33,6 +33,14 @@ const source=`data hourly=query_remote! {
 };
 report overview=tree! {Report(title="Overview") [Table(data=hourly)]};
 answer tree! {Answer [UseReport(ref=overview),LineChart(data=hourly)]};`;
+for (const axis of ['$.rate', '$.device + 1']) {
+ const invalid = source.replace('LineChart(data=hourly)', 'LineChart(data=hourly, spec={series:'+axis+'})');
+ const [diagnostic] = analyze(invalid,model,{host:dariHost}).diagnostics;
+ assert.equal(diagnostic.at,invalid.lastIndexOf(axis));
+ assert.equal(diagnostic.code,'pivot-line-axes');
+ for (const field of ['hour','device','rate']) assert.ok(diagnostic.reason?.includes('$.'+field));
+ assert.match(diagnostic.suggestion!,/LineChart\(data = hourly\)/);
+}
 const unbounded=source.replace(/ let selected=.*;\n/, '').replace('grouped=selected','grouped=a');
 assert.throws(()=>check(source.replace('index:$.hour','index:grouped.hour'),model,{host:dariHost}),/pivot index requires a direct projected field selector of the form \$\.field/);
 assert.throws(()=>check(source.replace('index:$.hour','x:$.hour'),model,{host:dariHost}),/missing index.*unknown x/);
