@@ -37,7 +37,7 @@ export type QueryOperation =
     {kind:'cast_as';target:string} |
     {kind:'pivot';options:PivotOptions} |
     {kind:'exists';relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number} |
-    {kind:'connect';relation:RelationSymbol;from:number;to:number} |
+    {kind:'connect';relation:RelationSymbol;from:number;to:number;required?:boolean;allowMissing?:boolean} |
     {kind:'group_by';value:QueryExprType} |
     {kind:'group_by_identity';node:number} |
     {kind:'filter';predicate:QueryExprType} |
@@ -142,7 +142,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
             let body:unknown;
             switch(step.kind){
                 case 'exists':body={relation:step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
-                case 'connect':body={relation:step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id};break;
+                case 'connect':body={relation:step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
                 case 'filter':body=expression(step.predicate);break;
                 case 'group_by':
                 case 'project':body=expression(step.value);break;

@@ -82,13 +82,13 @@ function modelPresence(root:number,pair:IntentType['pair'],steps:QueryOperation[
  for(let pass=0;pass<nodeCount;pass++)for(const edge of steps){
   if(edge.kind!=='connect'||presence.has(edge.from)===presence.has(edge.to))continue;
   const forward=presence.has(edge.from),origin=forward?edge.from:edge.to,target=forward?edge.to:edge.from,cardinality=forward?edge.relation.toCardinality:edge.relation.fromCardinality;
-  presence.set(target,cardinality==='Optional'||!!presence.get(origin)&&cardinality==='One');
+  presence.set(target,!edge.required&&(edge.allowMissing||cardinality==='Optional'||!!presence.get(origin)&&cardinality==='One'));
   const cause=cardinality==='Optional'?edge.relation:cardinality==='One'?causes?.get(origin):undefined;
-  if(cause)causes?.set(target,cause);
+  if(cause&&!edge.required)causes?.set(target,cause);
  }
  return presence;
 }
-function mismatchDetails(wanted:Type,got:Type):FaultDetails {return got.kind==='option'&&same(wanted,got.inner!)?{code:'nullable-value',reason:'需要非空值，但表达式可能为空',suggestion:'若有业务默认值，用 unwrap_or!；若来自表字段且允许丢弃空值行，在 project 的字段最外层使用 not_none'}:{code:'type-mismatch',reason:'期望类型与表达式的业务类型或容器形态不一致',suggestion:'保留业务类型约束，核对输入契约和投影；不要只按底层存储类型强行转换'};}
+function mismatchDetails(wanted:Type,got:Type):FaultDetails {return got.kind==='option'&&same(wanted,got.inner!)?{code:'nullable-value',reason:'需要非空值，但表达式可能为空',suggestion:'若有业务默认值，用 unwrap_or!；若来自表字段且允许丢弃空值行，在 project 的字段最外层使用 deny_none'}:{code:'type-mismatch',reason:'期望类型与表达式的业务类型或容器形态不一致',suggestion:'保留业务类型约束，核对输入契约和投影；不要只按底层存储类型强行转换'};}
 export function check(source:string,model?:ModelPort,options:CheckOptions={}):Program{
  const diagnostics=new DiagnosticCollector();
  try{return checkProgram(source,model,options,diagnostics);}catch(e){if(e instanceof DiagnosticFailure)throw e;if(e instanceof Fault){diagnostics.report(faultDiagnostic(e,'syntax'));throw new DiagnosticFailure(source,diagnostics.list());}throw e;}
@@ -555,7 +555,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }
    if(['is_some','is_none'].includes(n.name)){if(n.args.length!==1||infer(n.args[0],env,aggregate,groupKeys).kind!=='option')err(n,n.name+' requires Option(T)');return scalar('Bool');}
    if(n.name==='round'){if(n.args.length<1||n.args.length>2)err(n,'round requires a number and optional precision 0..15');const t=infer(n.args[0],env,aggregate,groupKeys);if(!numeric(t))err(n,'round requires numeric input');calculation(n,t,'Round');if(n.args[1]&&(n.args[1].k!=='literal'||!Number.isInteger(n.args[1].value)||n.args[1].value<0||n.args[1].value>15))err(n,'round precision must be a static integer 0..15');const output=present(t).kind==='nominal'?present(t):scalar('Float');return n.resolvedType=t.kind==='option'?optional(output):output;}
-   if(n.name==='not_none')err(n,'not_none is only allowed at the outermost level of a project field');
+   if(['deny_none','not_none'].includes(n.name))err(n,'deny_none is only allowed at the outermost level of a project field');
    if(n.name==='concat'){if(!n.args.length)err(n,'concat requires at least one String');const types=n.args.map((a:Node)=>infer(a,env,aggregate,groupKeys));if(types.some((t:Type)=>present(t).name!=='String'))err(n,'concat requires String arguments');return types.some((t:Type)=>t.kind==='option')?optional(scalar('String')):scalar('String');}
    if(n.name==='case_when'){if(n.args.length!==3)err(n,'case_when requires condition, then value and else value');bool(n.args[0],infer(n.args[0],env,aggregate,groupKeys));const a=infer(n.args[1],env,aggregate,groupKeys),b=infer(n.args[2],env,aggregate,groupKeys);if(!same(present(a),present(b)))err(n,'case_when branches require the same type');return a.kind==='option'||b.kind==='option'?optional(present(a)):a;}
    if(n.name==='input')err(n,'input() requires an explicitly typed declaration: data request: Params = input();');
@@ -583,7 +583,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(a.kind!=='option'||!compatible(a.inner!,b)){
      const value=expressionHint(n.args[0]),fallback=expressionHint(n.args[1]);
      const types='第一个参数 '+(value??'（表达式）')+': '+show(a)+'；默认值 '+(fallback??'（表达式）')+': '+show(b);
-     err(n,'unwrap_or requires Option(T) and T; got '+show(a)+' and '+show(b),{code:'unwrap_or-types',reason:types+'。'+(a.kind!=='option'?'第一个参数已经是非空值':'默认值必须是与可空值兼容的非空类型'),suggestion:a.kind!=='option'?'仅将此调用替换为 '+(value??'第一个参数')+'；其他 Option 参数的 unwrap_or! 保留':'提供同一业务类型的非空默认值；若需要丢弃空值行，改在投影字段最外层使用 not_none'});
+     err(n,'unwrap_or requires Option(T) and T; got '+show(a)+' and '+show(b),{code:'unwrap_or-types',reason:types+'。'+(a.kind!=='option'?'第一个参数已经是非空值':'默认值必须是与可空值兼容的非空类型'),suggestion:a.kind!=='option'?'仅将此调用替换为 '+(value??'第一个参数')+'；其他 Option 参数的 unwrap_or! 保留':'提供同一业务类型的非空默认值；若需要丢弃空值行，改在投影字段最外层使用 deny_none'});
     }
     return a.inner!;
    }
@@ -727,10 +727,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const grouped=!!group||hasAggregate(expression)||expression.k==='object'&&expression.fields.some((f:Node)=>hasAggregate(f.value));
     const groupKeys=new Set<string>((group?.keys??[]).map(k=>key(k)!));
     const schema=expression.k==='object'?{kind:'schema',fields:Object.fromEntries(settle(fieldsOf(expression),(f:Node)=>{
-     const wrapped=f.value.k==='call'&&f.value.name==='not_none';
-     if(wrapped&&f.value.args.length!==1)err(f.value,'not_none requires one Option(T) expression');
+     const wrapped=f.value.k==='call'&&['deny_none','not_none'].includes(f.value.name);
+     if(wrapped)f.value.name='not_none';
+     if(wrapped&&f.value.args.length!==1)err(f.value,'deny_none requires one Option(T) expression');
      const t=infer(wrapped?f.value.args[0]:f.value,input.scope,grouped,groupKeys);
-     if(wrapped&&t.kind!=='option')err(f.value,'not_none requires Option(T), got '+show(t));
+     if(wrapped&&t.kind!=='option')err(f.value,'deny_none requires Option(T), got '+show(t));
      return [f.name,wrapped?t.inner!:t];
     }))} as Type:infer(expression,input.scope,grouped,groupKeys);
     if(schema.kind!=='schema'||!['object','ref'].includes(expression.k))err(step,'project requires a Schema row; name each column, e.g. project({value: a.cpu})');
@@ -858,14 +859,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(zoned){const zone=expression(value.args[2]);if(zone.kind!=='parameter'||zone.type.kind==='option'||zone.type.name!=='TimeZone')return err(value.args[2],'Model calendar_bucket requires a nonnullable TimeZone parameter');return {kind:'calendar_bucket',...base,timeZone:zone};}
     return {kind:'utc_bucket',...base};
    }
-   if(value.k==='call'&&value.name==='not_none'){
-    if(!allowNotNone)err(value,'not_none is only allowed at the outermost level of a project field');
-    if(value.args.length!==1)err(value,'not_none requires one Option(T) expression');
+   if(value.k==='call'&&['deny_none','not_none'].includes(value.name)){
+    if(!allowNotNone)err(value,'deny_none is only allowed at the outermost level of a project field');
+    if(value.args.length!==1)err(value,'deny_none requires one Option(T) expression');
     const inner=expression(value.args[0]);
     const presence=modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);
-    if(inner.kind!=='member')return err(value.args[0],'Remote not_none requires a direct model member',{code:'not-none-member'});
+    if(inner.kind!=='member')return err(value.args[0],'Remote deny_none requires a direct model member',{code:'not-none-member'});
     if(inner.member.type.kind!=='option'&&!(inner.member.kind==='dimension'&&presence.get(inner.node)))
-     err(value.args[0],'not_none requires Option(T); '+inner.member.symbol+' is already nonnullable ('+show(inner.member.type)+')',{
+     err(value.args[0],'deny_none requires Option(T); '+inner.member.symbol+' is already nonnullable ('+show(inner.member.type)+')',{
       code:'not-none-member',suggestion:'直接投影该成员'
      });
     return {kind:'call',name:'not_none',args:[inner]};
@@ -924,8 +925,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(step.name==='include_empty'){
     if(step.args.length)err(step,'include_empty takes no arguments');
     steps.push({kind:'include_empty'});
-   }else if(step.name==='connect'||step.name==='exists'){
-    const [relation,from,to,predicate,minCount]=step.args;
+   }else if(['connect','exists'].includes(step.name)){
+    const [argument,from,to,predicate,minCount]=step.args;
+    const policy=step.name==='connect'&&argument?.k==='call'&&['allow_none','deny_none'].includes(argument.name)?argument:undefined;
+    if(policy&&policy.args.length!==1)err(policy,'Relation policy requires one published Relation');
+    const relation=policy?policy.args[0]:argument;
     if(step.args.length!==(step.name==='exists'?(minCount?5:4):3)||relation.k!=='ref'||relation.path.length!==1||from.k!=='ref'||from.path.length!==1||to.k!=='ref'||to.path.length!==1)err(step,step.name+' requires a published Relation symbol and two bound nodes'+(step.name==='exists'?' followed by a peer predicate':''));
     const r=model!.relations?.[relation.path[0]],a=aliases.get(from.path[0]),b=aliases.get(to.path[0]);
     if(!r)err(relation,'Unknown published Relation symbol '+relation.path[0]);
@@ -954,7 +958,17 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
         :'按原关系声明的 from/to 顺序传入对应节点，或查找连接实际端点的已发布关系。'
       });
      }
-     steps.push({kind:'connect',relation:r!,from:a!,to:b!});
+     const presence=modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);
+     const forward=presence.has(a!);
+     const cardinality=forward?r!.toCardinality:r!.fromCardinality;
+     if(!policy&&(presence.get(forward?a!:b!)||cardinality==='Optional'||cardinality==='Many0')){
+      err(step,'Connection may have no match; choose allow_none or deny_none',{
+       code:'optional-connect',end:step.end,
+       reason:'关系 '+r!.symbol+' 沿本次方向可能未匹配，当前对端基数为 '+cardinality+'。',
+       suggestion:'connect(allow_none('+r!.symbol+')) 保留未匹配行；connect(deny_none('+r!.symbol+')) 排除未匹配行。'
+      });
+     }
+     steps.push({kind:'connect',relation:r!,from:a!,to:b!,...(policy?.name==='deny_none'?{required:true}:policy?.name==='allow_none'?{allowMissing:true}:{})});
     }
    }else if(step.name==='cast_as'){
     const [target]=step.args;
@@ -968,8 +982,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const fields:Record<string,QueryExprType>=Object.create(null);
     for(const {name,value} of record.fields){
      if(Object.hasOwn(fields,name))err(value,'Duplicate field '+name);
-     if(value.k==='call'&&step.name==='project'&&['sum','avg','count','device_count'].includes(value.name)){
-      if(value.args.length!==(['sum','avg'].includes(value.name)?1:0))err(value,'Use sum(column), avg(column), count(), or device_count()');
+     if(value.k==='call'&&step.name==='project'&&['sum','avg','count','count_distinct','device_count'].includes(value.name)){
+      if(value.args.length!==(['sum','avg','count_distinct'].includes(value.name)?1:0))err(value,'Use sum(column), avg(column), count_distinct(column), count(), or device_count()');
       fields[name]={kind:'call',name:value.name,args:value.args.map(expression)};
      }else fields[name]=expression(value);
     }

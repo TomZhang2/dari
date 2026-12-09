@@ -48,7 +48,10 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
     if(binding)currents.set(binding.name,current);continue;
    }
    if(step.args.length!==1)fail(step,'Use connect(Relation).as!(peer), or connect(Relation, from_node, to_node) with declared endpoints');
-   const symbol=step.args[0],relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbol.path[0]]:undefined;
+   const policy=step.args[0];
+   const symbol=policy.k==='call'&&['allow_none','deny_none'].includes(policy.name)?policy.args[0]:policy;
+   if(!symbol)fail(policy,'Missing Relation symbol');
+   const relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbol.path[0]]:undefined;
    if(!relation)fail(step,'connect requires a published Relation symbol');
    const source=datasets.get(current);
    if(!source)fail(step,'connect requires a current model node before projection');
@@ -72,7 +75,7 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
    if(peers.length!==1)fail(step,'Relation peer must resolve to exactly one published Dataset');
    const peer=binding?.name??'__node_'+next++;add(peer,peers[0],step.at,binding);
    const from=ref(forward?current:peer,step.at),to=ref(forward?peer:current,step.at);
-   result.push({...step,args:[symbol,from,to]});current=peer;
+   result.push({...step,args:[policy,from,to]});current=peer;
   }
   return {start:root,steps:result,current};
  }

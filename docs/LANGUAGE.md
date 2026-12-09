@@ -163,6 +163,8 @@ let 和后置 .as! 声明关系名称，算子参数引用已有绑定，不用�
 
 query_remote! 的两期对齐写为 left |> pair(right)。普通关联使用 input |> connect(Relation).as!(peer)，显式端点使用 input |> connect(Relation, from_node, to_node)，后者也可用 .as! 命名当前端点。Relation 的 from/to 顺序决定显式端点顺序。没有隐式 out；投影结果用 let result = ... 或 .as!(result) 命名，后续引用 result.field。显式 let out 是普通绑定。
 
+连接可能未匹配时，在关系参数上声明策略。 `connect(allow_none(Relation))` 保留未匹配行，对端身份键可空。 `connect(deny_none(Relation))` 排除未匹配行，对端身份键非空。判断是否可能未匹配时，检查当前方向的基数和上游节点的可空性。
+
 ```text
 data overlap = query_local! {
   let a = from(top_port);
@@ -196,12 +198,12 @@ f |> filter(is_some(f.frame__manufacturer))
 
 ### 非空投影
 
-project({field:not_none(expr)}) 在声明输出列时同时声明非空约束：expr 必须为 Option(T)，该列输出为 T；任一标记列的投影结果为空时，整行被排除。普通投影保持原可空性。not_none 只允许位于投影字段最外层，不作为一般函数或分支类型收窄机制。
+project({field:deny_none(expr)}) 在声明输出列时同时声明非空约束：expr 必须为 Option(T)，该列输出为 T；任一标记列的投影结果为空时，整行被排除。普通投影保持原可空性。deny_none 只允许位于投影字段最外层，不作为一般函数或分支类型收窄机制。
 
 query_local! 接受可推导的投影表达式，包含聚合结果；query_remote! 接受已发布的可空成员投影，由模型完成校验及 SQL lowering。筛除发生在计算投影结果之后、后续排序及 take 之前，不把聚合结果的非空约束提前到源数据上。空字符串仍是非空值。带内置 pair 排名的 query_remote! 暂不接受该投影，需在后续 query_local! 中使用。
 
 ```text
-let result = r |> project({name:r.name,manufacturer:not_none(r.manufacturer)});
+let result = r |> project({name:r.name,manufacturer:deny_none(r.manufacturer)});
 result |> order_by(asc(result.name)) |> top(10)
 ```
 
@@ -251,7 +253,7 @@ LineChart / AreaChart 从字段类型推导横轴：三种时刻类型为连续�
 |---|---|---|
 | filter | Table(S)，谓词为 Bool | 保留 S、排序和上界，行数可减少 |
 | project | Table(S)，字段表达式可推导 | Table(Snew)，非聚合投影保留排序及上界 |
-| project 中的 not_none | 字段表达式为 Option(T) | 字段为 T，排除该字段为空的整行 |
+| project 中的 deny_none | 字段表达式为 Option(T) | 字段为 T，排除该字段为空的整行 |
 | left_join | 两张表，连接谓词为 Bool | 右侧字段为 Option(T)，须显式 project 命名输出 |
 | group_by | Table(S)，分组键有效 | 分组计划，由 project 定义聚合结果 |
 | order_by | 字段具有比较能力 | 保留 Schema 和上界，建立排序契约 |
@@ -259,7 +261,7 @@ LineChart / AreaChart 从字段类型推导横轴：三种时刻类型为连续�
 | take_opt() | 已有排序或至多一行 | Option(S)，至多一行 |
 | map_opt | Option(S)，有效的 $.field | Option(T)，嵌套可空性归一化 |
 
-filter 中的 is_some 只产生谓词，不隐式改变字段类型。需要非空字段时在 project 中使用 not_none，确保类型收窄对应明确的行过滤。时间转换保留可空性；业务 newtype 的计算规则独立于物理存储类型。排序和上界可随 data 结果继续传递，节点结果按需求值并在一次 resolve 内缓存。
+filter 中的 is_some 只产生谓词，不隐式改变字段类型。需要非空字段时在 project 中使用 deny_none，确保类型收窄对应明确的行过滤。时间转换保留可空性；业务 newtype 的计算规则独立于物理存储类型。排序和上界可随 data 结果继续传递，节点结果按需求值并在一次 resolve 内缓存。
 
 query 的领域能力由外部模型证明，query_local! 的关系组合由本地检查器证明；两者共享结果契约。通过语言检查的模型表达式还须获得模型凭据，才能进入执行计划。tree! 消费准备好的值及展现投影，计算在前序数据节点完成。
 
