@@ -58,6 +58,22 @@ function definition(point:Point):Fact {
   }
   return structuredClone(out);
 }
+function datasetRelationships(graph:SemanticGraph,dataset:string):Fact {
+  const subsets=[...graph.virtualSubDatasets?.values()??[]];
+  const subset=graph.virtualSubDatasets?.get(dataset);
+  const children=subsets.filter(child=>child.parent===dataset);
+  const unions=[...graph.abstractDatasetUnions?.values()??[]]
+    .filter(union=>union.datasets.includes(dataset)).map(union=>union.id);
+  const address=(id:string)=>'datasets/'+encodePart(id);
+  return {
+    ...(unions.length?{abstractDatasetUnions:unions}:{}),
+    ...(subset?{virtualSubDataset:{parent:address(subset.parent),predicate:subset.predicate}}:{}),
+    ...(children.length?{virtualSubDatasets:children.map(child=>({
+      dataset:address(child.dataset),predicate:child.predicate
+    }))}:{})
+  };
+}
+
 /** A batch transports independent exact reads; definitions never recursively expand neighbors. */
 export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
   if(Object.keys(args).some(k=>k!=='ids')||!Array.isArray(args.ids)||!args.ids.length||args.ids.length>64||args.ids.some((id:any)=>typeof id!=='string'))throw new Error('info accepts ids: 1..64 exact knowledge point IDs');
@@ -66,6 +82,7 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
     const union=graph.abstractDatasetUnions?.get(id);
     if(union){
       items.push({id,kind:'AbstractDatasetUnion',names:union.names,facts:{
+        ...(union.rowType?{rowType:union.rowType}:{}),
         datasets:union.datasets.map(dataset=>'datasets/'+encodePart(dataset))
       }});
       continue;
@@ -75,7 +92,7 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
       const {path}=knowledgeNode(graph,id);const query:Fact={};
       if(path[0]==='datasets'){query.dataset=path[1];if(path.length===4){const member:Record<string,string>={fields:'field',dimensions:'dimension',measures:'measure',roles:'role'};if(member[path[2]])query[member[path[2]]]=path[3];if(path[2]==='relations')query.relation=p.fact.relation??path[3];}}
       else if(path[0]==='entities')query.entity=path[1];else if(path[0]==='relations')query.relation=path[1];
-      items.push({id,kind:p.kind,...(hasOwnedNodes(graph)?{node:p.root,path:path.slice(2)}:{}),...query,...(p.names.length?{names:p.names}:{}),...(p.doc.trim()?{doc:p.doc}:{}),facts:definition(p)});
+      items.push({id,kind:p.kind,...(hasOwnedNodes(graph)?{node:p.root,path:path.slice(2)}:{}),...query,...(p.names.length?{names:p.names}:{}),...(p.doc.trim()?{doc:p.doc}:{}),facts:{...definition(p),...(p.kind==='Dataset'?datasetRelationships(graph,path[1]):{})}});
     }catch(error){errors.push({id,error:(error as Error).message});}
   }
   return {items,...(errors.length?{errors}:{})};

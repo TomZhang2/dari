@@ -74,6 +74,7 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
     const heading=item.requestedSymbol??(c?.dataset&&c?.symbol?(c.rowType??c.dataset)+'::'+c.symbol:c?.symbol??c?.typeSymbol??c?.dataset??item.id);
     if(item.kind==='AbstractDatasetUnion'){
       sections.push([`## ${heading} · AbstractDatasetUnion`,'',
+        ...(item.facts.rowType?['`'+heading+' : AbstractDatasetUnion('+item.facts.rowType+')`','']:[]),
         '使用成员数据集构造查询。',
         ...(item.facts.datasetSymbols??item.facts.datasets).map((id:string)=>'- `'+id+'`')].join('\n'));
       continue;
@@ -92,7 +93,16 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
       const label=description||item.names?.[0]||(item.kind==='Dataset'?'可查询数据集。':undefined);
       const details:string[]=[];
       if(item.kind==='Dataset'){
-        if(c.rowType)details.push('`'+c.dataset+': Dataset('+c.rowType+')`');
+        const parent=facts.virtualSubDataset;
+        const datasetType=parent?.rowType?'VirtualSubDataset('+parent.rowType+')':c.rowType?'Dataset('+c.rowType+')':undefined;
+        if(datasetType)details.push('`'+c.dataset+' : '+datasetType+'`');
+        const predicateText=({member,equals}:{member:string;equals:string})=>'`'+member+' == '+equals+'`';
+        if(parent)details.push('- VirtualSubDataset 的父数据集为 `'+(parent.parentSymbol??parent.parent)+'`，筛选条件为 '+predicateText(parent.predicate));
+        for(const child of facts.virtualSubDatasets??[])
+          details.push('- VirtualSubDataset 子集 `'+(child.datasetSymbol??child.dataset)+'` 的筛选条件为 '+predicateText(child.predicate));
+        if(facts.abstractDatasetUnions?.length)
+          details.push('- 所属 AbstractDatasetUnion '+facts.abstractDatasetUnions.map((id:string)=>'`'+id+'`').join('、'));
+
         if(facts.kind==='Event')details.push('每行是一条事件记录。');
         if(facts.clock&&facts.kind==='Event')details.push('时间口径为事件发生时间。');
       }

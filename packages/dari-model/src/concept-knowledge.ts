@@ -160,7 +160,7 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
   const lines:string[]=[];
   const unions=new Map(value.data.queries.flatMap(query=>query.abstractDatasetUnions.map(union=>[union.id,union] as const)));
   for(const union of unions.values()){
-    lines.push('## '+union.id+' · AbstractDatasetUnion','',
+    lines.push('## '+union.id+' · AbstractDatasetUnion'+(union.rowType?'('+union.rowType+')':''),'',
       ...union.datasets.map(id=>'- `'+(value.contracts?.[id]?.dataset??id)+'`'),'');
   }
   for(const [entity,datasets] of [...groups].sort(([a],[b])=>compare(a,b))){

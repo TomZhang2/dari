@@ -66,21 +66,34 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
           }
           return point;
         });
+        const relatedDatasets=new Set<string>();
         for(const item of data.items){
-          if(item.kind!=='AbstractDatasetUnion')continue;
-          const ids:string[]=item.facts.datasets;
-          const sources=await infoContracts(ids.map(id=>({id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))})),exec) as Record<string,{dataset?:string}>;
-          item.facts.datasetSymbols=ids.map(id=>sources[id]?.dataset??id);
+          if(item.kind==='AbstractDatasetUnion')
+            for(const id of item.facts.datasets)relatedDatasets.add(id);
+          if(item.facts.virtualSubDataset)relatedDatasets.add(item.facts.virtualSubDataset.parent);
+          for(const child of item.facts.virtualSubDatasets??[])relatedDatasets.add(child.dataset);
         }
+        const relatedPoints=[...relatedDatasets].map(id=>({
+          id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))
+        }));
         const origins = [...new Set<string>(data.items.flatMap(item => item.facts.origin ?? []))];
         const originPoints = origins.flatMap(id => {
           const [root, dataset, kind, member] = id.split('/').map(decodeURIComponent);
           if (root !== 'datasets' || !member || !['dimensions','measures'].includes(kind)) return [];
           return [{id,dataset,kind:kind==='dimensions'?'Dimension':'Measure',[kind.slice(0,-1)]:member}];
         });
-        const contracts=await infoContracts([...points,...originPoints],exec);
+        const contracts=await infoContracts([...new Map([...relatedPoints,...originPoints,...points].map(point=>[point.id,point])).values()],exec);
         for(const item of data.items){
           item.dari=contracts[item.id];
+          const datasetSymbol=(id:string)=>(contracts[id] as {dataset?:string}|undefined)?.dataset??id;
+          if(item.kind==='AbstractDatasetUnion')item.facts.datasetSymbols=item.facts.datasets.map(datasetSymbol);
+          if(item.facts.virtualSubDataset){
+            const parent=item.facts.virtualSubDataset.parent;
+            item.facts.virtualSubDataset.parentSymbol=datasetSymbol(parent);
+            item.facts.virtualSubDataset.rowType=(contracts[parent] as {rowType?:string}|undefined)?.rowType;
+          }
+          for(const child of item.facts.virtualSubDatasets??[])child.datasetSymbol=datasetSymbol(child.dataset);
+
           item.origin = (item.facts.origin ?? []).flatMap((id:string) => {
             const source = contracts[id] as {dataset?:string;rowType?:string;symbol?:string;kind?:string}|undefined;
             return source?.dataset && source.symbol ? [{symbol:(source.rowType??source.dataset)+'::'+source.symbol,kind:source.kind}] : [];

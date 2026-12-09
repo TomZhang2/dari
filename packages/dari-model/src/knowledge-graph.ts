@@ -5,6 +5,7 @@ export interface KnowledgeItem { key: string; names: string[]; doc: string }
 export const graphRoots = ['entities','datasets','dimension_groups','measure_groups','types','relations','tools'] as const;
 export interface AbstractDatasetUnion {
   id: string;
+  rowType?: string;
   names: string[];
   datasets: string[];
 }

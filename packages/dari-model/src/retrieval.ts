@@ -59,11 +59,12 @@ export async function buildRetrievalIndex(entry: IndexWorkspace, sha: string, lo
     const unions = new Map();
     for (const union of declarations) {
       if (!isRecord(union) || typeof union.id !== 'string' || !union.id ||
+          (union.rowType !== undefined && (typeof union.rowType !== 'string' || !union.rowType.trim())) ||
           !Array.isArray(union.names) || !union.names.length || union.names.some(name => typeof name !== 'string' || !name.trim()) ||
           !Array.isArray(union.datasets) || !union.datasets.length ||
           union.datasets.some(id => typeof id !== 'string' || !Object.hasOwn(index.knowledge.datasets, id)) ||
           unions.has(union.id)) throw new Error('Invalid abstract dataset union declaration');
-      unions.set(union.id, {id:union.id, names:union.names, datasets:[...new Set(union.datasets)]});
+      unions.set(union.id, {id:union.id, rowType:union.rowType, names:union.names, datasets:[...new Set(union.datasets)]});
     }
     index.knowledge.abstractDatasetUnions = unions;
   }
