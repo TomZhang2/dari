@@ -93,6 +93,7 @@ function sessionHandler(state, cwd, port: CandidatePort) {
         if (seqAtTurnStart >= 0 && state.acknowledged !== JSON.stringify([sessionId, seqAtTurnStart])) completed = {kind: 'completed', id: JSON.stringify([sessionId, seqAtTurnStart]), reply: lastReply, context};
       } else if (result.phase === 'pending' && !pendingInputs.length) {
         recovering = true;
+        port.recoverPending?.(sessionId);
       }
     })();
     try { await reconciliation; } finally { reconciliation = undefined; }

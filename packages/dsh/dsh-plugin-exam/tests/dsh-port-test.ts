@@ -15,6 +15,9 @@ function fakeDsh() {
     seq: 0,
     running: new Set<string>(),
     sockets: [] as {send: (data: string) => void}[],
+    waitResponse: undefined as {reason: string; state: {cursor: number; queue: unknown[]; pendingInput: unknown[]}} | undefined,
+    replayFrame: undefined as string | undefined,
+    answerClientId: undefined as string | undefined,
   };
   const emit = (sessionId: string, event: string, request: unknown) => {
     const eventId = `ev-${++state.seq}`;
@@ -34,7 +37,13 @@ function fakeDsh() {
       this.url = url;
       // 假服务通过这个句柄向驱动推送帧。
       state.sockets.push({send: (frame: string) => this.onmessage?.({data: frame})});
-      queueMicrotask(() => { this.readyState = 1; this.onopen?.(); this.onmessage?.({data: JSON.stringify({value: {type: 'ready', clientId: 'c1'}})}); });
+      const clientId = `c${state.sockets.length}`;
+      queueMicrotask(() => {
+        this.readyState = 1;
+        this.onopen?.();
+        this.onmessage?.({data: JSON.stringify({value: {type: 'ready', clientId}})});
+        if (state.replayFrame) this.onmessage?.({data: state.replayFrame});
+      });
     }
     send(data: string) { this.sent.push(data); }
     close() { this.readyState = 3; this.onclose?.(); }
@@ -69,6 +78,7 @@ function fakeDsh() {
       }
       if (method === '$events/result') {
         state.results.push({eventId: request.eventId, value: request.outcome.value});
+        state.answerClientId = request.clientId;
         // 回答后考生完成本回合，DSH 记录回合结束。
         const sessionId = state.sessions[0];
         state.running.delete(sessionId);
@@ -77,6 +87,7 @@ function fakeDsh() {
       }
       if (method === 'session/wait') {
         const sessionId = request.sessionId;
+        if (state.waitResponse) return ok({...state.waitResponse, output: {records: []}});
         if (state.running.has(sessionId)) return ok({reason: 'running', state: {cursor: 5, queue: [], pendingInput: []}, output: {records: []}});
         return ok({reason: 'idle', state: {cursor: 8, queue: [], pendingInput: []}, output: {records: [{event: {type: 'assistant/message', data: {message: {content: [{type: 'text', text: '已交付'}]}}}}]}});
       }
@@ -146,6 +157,52 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     assert.deepEqual(fake.state.results[0].value, 'allowed-once');
   } finally {
     port.close();
+    await fake.close();
+  }
+}
+
+{
+  const fake = fakeDsh();
+  const base = await fake.listen();
+  const port = new DshPort(() => ({base}));
+  const runtime = createExamRuntime({port, defaultCwd: '/tmp/exam_ws'});
+  try {
+    const created = await runtime.dispatch('POST', '/new-session', 's1', {});
+    assert.equal(created.code, 200);
+    const sessionId = created.body.sessionId;
+    const first = await runtime.dispatch('POST', '/ask', 's1', {text: '第一问', defer: true});
+    assert.equal(first.code, 200);
+
+    for (const state of [
+      {cursor: 5, queue: [], pendingInput: []},
+      {cursor: 8, queue: [{}], pendingInput: []},
+    ]) {
+      fake.state.waitResponse = {reason: 'idle', state};
+      const next = await runtime.dispatch('POST', '/ask', 's1', {text: '第二问', defer: true});
+      assert.equal(next.code, 409, '当前轮次尚未完成时不能发出下一问');
+      assert.deepEqual(runtime.pending().items, []);
+    }
+    assert.equal(fake.state.prompts.length, 1);
+
+    fake.state.waitResponse = {reason: 'input-required', state: {cursor: 8, queue: [], pendingInput: [{}]}};
+    fake.state.replayFrame = JSON.stringify({value: {
+      type: 'waterfall', agentId: sessionId, eventId: 'missed-question', event: 'user-questions/request',
+      request: {questions: [{id: 'window', question: '窗口？'}]},
+    }});
+    const blocked = await runtime.dispatch('POST', '/ask', 's1', {text: '第二问', defer: true});
+    assert.equal(blocked.code, 409);
+    for (let i = 0; i < 60 && !runtime.pending().items.length; i++) await tick();
+    const [item] = runtime.pending().items;
+    assert.ok(item, '重连后应重新收到漏收的澄清');
+    assert.equal(item.id, 'missed-question');
+    fake.state.waitResponse = undefined;
+    const clarified = await runtime.dispatch('POST', '/clarify', 's1', {
+      items: [{item_id: item.id, answers: {window: '近 3 天'}}],
+    });
+    assert.equal(clarified.code, 200, JSON.stringify(clarified.body));
+    assert.equal(fake.state.answerClientId, 'c2');
+  } finally {
+    runtime.close();
     await fake.close();
   }
 }

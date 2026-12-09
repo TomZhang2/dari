@@ -1,8 +1,8 @@
 import type {CandidatePort, PortEvent, PortQuestion, PortSnapshot, PortTimelineEvent} from './port.ts';
 import {randomUUID} from 'node:crypto';
 
-type ClientReader = () => string | undefined;
 type DshSocket = WebSocket & {clientId?: string};
+type Subscription = {clientId(): string | undefined; reconnect(): void};
 type DshSocketOptions = {headers: Record<string, string>};
 type DshSocketConstructor = new (url: string, options: DshSocketOptions) => DshSocket;
 // 每次订阅时取当前全局 WebSocket，便于测试替换。
@@ -106,8 +106,10 @@ export class DshPort implements CandidatePort {
     // 事件流必须能自愈：DSH 重启会关掉旧的 WebSocket，不重连就再也收不到澄清请求。
     let ws: DshSocket | undefined;
     let stopped = false;
-    let clientId: string | undefined;
-    this.clients.set(sessionId, () => clientId);
+    this.subscriptions.set(sessionId, {
+      clientId: () => ws?.clientId,
+      reconnect: () => { if (ws?.clientId) ws.close(); },
+    });
     const open = () => {
       if (stopped) return;
       // 每次重连都重新读 state：cookie 可能已更换。
@@ -122,7 +124,7 @@ export class DshPort implements CandidatePort {
         try { frame = JSON.parse(String(message.data)); } catch { return; }
         const value = frame?.value;
         if (!value) return;
-        if (value.type === 'ready') { clientId = value.clientId; socket.clientId = value.clientId; return; }
+        if (value.type === 'ready') { socket.clientId = value.clientId; return; }
         if (value.type === 'cancel') { sink({type: 'pending-cancelled', pendingId: String(value.eventId)}); return; }
         if (value.type !== 'waterfall' || !socket.clientId || String(value.agentId ?? value.request?.agentId) !== sessionId) return;
         if (value.event === 'user-questions/request') {
@@ -144,19 +146,23 @@ export class DshPort implements CandidatePort {
       });
     };
     open();
-    return () => { stopped = true; this.clients.delete(sessionId); try { ws?.close(); } catch {} };
+    return () => { stopped = true; this.subscriptions.delete(sessionId); try { ws?.close(); } catch {} };
+  }
+
+  recoverPending(sessionId: string) {
+    this.subscriptions.get(sessionId)?.reconnect();
   }
 
   async settle(sessionId: string, cursor: number, timeoutMs: number) {
     const result = await rpc(this.loadState(), 'session/wait', {
       sessionId, afterSeq: cursor, timeoutMs, maxMessages: 20,
     }, AbortSignal.timeout(timeoutMs + 3000));
-    const pending = result.state?.pendingInput?.length ? 1 : 0;
-    return {
-      phase: result.reason === 'input-required' || pending ? 'pending' as const
-        : result.reason === 'idle' ? 'idle' as const : 'running' as const,
-      reply: result.reason === 'idle' ? result.output.records.map((record) => textOf(record.event)).find(Boolean) ?? '' : undefined,
-    };
+    const state = result.state;
+    if (result.reason === 'input-required' || state.pendingInput?.length) return {phase: 'pending' as const};
+    if (result.reason === 'idle' && !state.queue?.length && state.cursor > cursor) {
+      return {phase: 'idle' as const, reply: result.output.records.map((record) => textOf(record.event)).find(Boolean) ?? ''};
+    }
+    return {phase: 'running' as const};
   }
 
   private async result(clientId: string | undefined, eventId: string, value: unknown) {
@@ -185,9 +191,9 @@ export class DshPort implements CandidatePort {
     await this.result(this.clientOf(sessionId), pendingId, decision === 'allow' ? 'allowed-once' : 'rejected');
   }
 
-  // $events/result 需要回订阅方的 clientId；它随重连变化，按会话保存读取函数。
-  private readonly clients = new Map<string, ClientReader>();
-  private clientOf(sessionId: string) { return this.clients.get(sessionId)?.(); }
+  // $events/result 使用当前订阅的 clientId。
+  private readonly subscriptions = new Map<string, Subscription>();
+  private clientOf(sessionId: string) { return this.subscriptions.get(sessionId)?.clientId(); }
 
   async timeline(sessionId: string, after: number, signal?: AbortSignal): Promise<PortTimelineEvent[]> {
     const events = new Map<number, PortTimelineEvent>();
