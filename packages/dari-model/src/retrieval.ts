@@ -1,3 +1,5 @@
+import {readAbstractDatasetUnions} from './abstract-dataset-unions.ts';
+import { readVirtualSubDatasets } from './virtual-subdatasets.ts';
 import { collectProgrammedKnowledge, programmedKnowledgeContract } from './programmed-knowledge.ts';
 import { derivePublishedKnowledge } from './published-knowledge.ts';
 import { refPath, type SemanticGraph } from './knowledge-graph.ts';
@@ -54,37 +56,12 @@ export async function buildRetrievalIndex(entry: IndexWorkspace, sha: string, lo
   const result = await collectProgrammedKnowledge(entry.publishedKnowledge);
   const index = derivePublishedKnowledge(result.graph, entry.presentationItems, result.vocabulary);
   if (entry.abstractDatasetUnions !== undefined) {
-    const declarations = entry.abstractDatasetUnions;
-    if (!Array.isArray(declarations)) throw new Error('Invalid abstract dataset unions');
-    const unions = new Map();
-    for (const union of declarations) {
-      if (!isRecord(union) || typeof union.id !== 'string' || !union.id ||
-          (union.rowType !== undefined && (typeof union.rowType !== 'string' || !union.rowType.trim())) ||
-          !Array.isArray(union.names) || !union.names.length || union.names.some(name => typeof name !== 'string' || !name.trim()) ||
-          !Array.isArray(union.datasets) || !union.datasets.length ||
-          union.datasets.some(id => typeof id !== 'string' || !Object.hasOwn(index.knowledge.datasets, id)) ||
-          unions.has(union.id)) throw new Error('Invalid abstract dataset union declaration');
-      unions.set(union.id, {id:union.id, rowType:union.rowType, names:union.names, datasets:[...new Set(union.datasets)]});
-    }
-    index.knowledge.abstractDatasetUnions = unions;
+    index.knowledge.abstractDatasetUnions = readAbstractDatasetUnions(entry.abstractDatasetUnions,
+      dataset=>Object.hasOwn(index.knowledge.datasets,dataset));
   }
   if (entry.virtualSubDatasets !== undefined) {
-    const declarations = entry.virtualSubDatasets;
-    if (!Array.isArray(declarations)) throw new Error('Invalid virtual subdatasets');
-    const subsets = new Map();
-    for (const declaration of declarations) {
-      if (!isRecord(declaration) || typeof declaration.dataset !== 'string' ||
-          typeof declaration.parent !== 'string' || declaration.dataset === declaration.parent ||
-          !Object.hasOwn(index.knowledge.datasets, declaration.dataset) ||
-          !Object.hasOwn(index.knowledge.datasets, declaration.parent) ||
-          !isRecord(declaration.predicate) || typeof declaration.predicate.member !== 'string' ||
-          !/^[A-Za-z_][A-Za-z_0-9]*$/.test(declaration.predicate.member) ||
-          typeof declaration.predicate.equals !== 'string' ||
-          !/^[A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_][A-Za-z_0-9]*)+$/.test(declaration.predicate.equals) ||
-          subsets.has(declaration.dataset)) throw new Error('Invalid virtual subdataset declaration');
-      subsets.set(declaration.dataset, declaration);
-    }
-    index.knowledge.virtualSubDatasets = subsets;
+    index.knowledge.virtualSubDatasets = readVirtualSubDatasets(entry.virtualSubDatasets,
+      dataset=>Object.hasOwn(index.knowledge.datasets,dataset));
   }
   log(`[dari] build-time knowledge ${sha} · ${index.keys.size} facts`);
   return index;

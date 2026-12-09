@@ -96,6 +96,19 @@ Dari 将 `cast_as(模型类型)` 编入远端意图。步骤的 `kind` 为 `cast
 
 ### AbstractDatasetUnion
 
-模型可在构建信息 `ontology.abstract_dataset_unions` 中发布知识条目。每条声明包含知识 ID `id`、发现词汇 `names` 和成员数据集的内部 ID `datasets`。
+模型可在构建信息 `ontology.abstract_dataset_unions` 中发布知识 ID `id`、发现词汇 `names` 和成员数据集的内部 ID `datasets`。可以同时发布公共行类型 `rowType` 和逐成员属性映射 `members`，其中每个映射包含 `dataset` 与 `fields`（公共属性和发布成员符号的二元组）。公共属性的结果类型来自模型的 `cast_as` 契约。只提供知识条目的集合可以通过各具体成员和显式 `union_all` 查询。
 
-`dari_kg_discover` 命中该概念时返回完整成员范围，并在成员中查找请求的属性。`dari_kg_info` 接受集合的知识 ID。取数时用各成员的 Dataset 符号构造查询，需要组合结果时显式使用 `union_all`。路由按选定的具体成员计算。
+`dari_kg_discover` 返回集合的成员范围。`dari_kg_info` 接受集合的知识 ID，并展示已声明的公共属性分别覆盖哪些成员。
+
+使用 `from(ic::DEVICE_ALL)` 选择全部成员，或用 `from(ic::DEVICE_ALL, ic::NETWORK_DEVICE, ic::SERVER_DEVICE)` 选择子集。筛选可引用每个选中成员均具备筛选映射的公共属性。投影选择公共属性，排序和限行作用于合并结果。
+
+```dari
+data matches = query_remote! {
+  let d = from(ic::DEVICE_ALL);
+  let matched = d |> filter(unwrap_or!(d.sn == "SN-001", False));
+  let output = matched |> project({name: d.name, ip: d.ip, kind: d._kind});
+  output |> order_by(asc(output.name)) |> truncate(20)
+};
+```
+
+投影列在所选成员均保证非空时为 `T`。所选成员中有可空来源或缺少映射时，结果为 `Option(T)`，缺映射的分支产生空值。所有选中成员均缺少映射时报错。具体执行仍以各成员的远端查询为基础。

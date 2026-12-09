@@ -53,6 +53,18 @@ export type ProofReceipt={contractId:string;inputDigest:string;consumedStepIds:s
 export type ModelShape = {element:Type;container:'table'|'option';maxRows?:number;pivot?:PivotOptions};
 export type CheckedIntent = ModelShape & {plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
 export type ResultColumn = {name:string;type:string;nullable:boolean};
+export type VirtualSubDataset = {
+    dataset:string;
+    parent:string;
+    predicate:{member:string;equals:string};
+};
+export type AbstractDatasetUnion = {
+    id:string;
+    rowType?:string;
+    names:string[];
+    datasets:string[];
+    members?:{dataset:string;fields:[string,string][]}[];
+};
 export type ModelCheckPort = {
     contractId:string;
     implementationId:string;
@@ -64,6 +76,8 @@ export type ModelCheckPort = {
         measures:{name:string;type_name:string}[];
     }>;
     datasets:Record<string,DatasetSymbol>;
+    abstractDatasetUnions?:ReadonlyMap<string,AbstractDatasetUnion>;
+    virtualSubDatasets?:ReadonlyMap<string,VirtualSubDataset>;
     relations?:Record<string,RelationSymbol>;
     check_type(intent:IntentType,encoded:EncodedIntent):CheckedIntent;
 };

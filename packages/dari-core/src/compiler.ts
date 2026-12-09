@@ -1,3 +1,4 @@
+import {lowerAbstractUnion} from './abstract-union.ts';
 import type {RelationSymbol} from './model.ts';
 import {SourceOffsets,type SourceEvidence} from './source.ts';
 import {builtinComponents,commonAttributes,componentContract,type ComponentContract} from './components.ts';
@@ -6,7 +7,7 @@ import {precision} from './format.ts';
 import {validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {sharedTypes,semantic,timeType} from './shared-types.ts';
 import {hasPlanBindings,lowerPlanBindings,resolvePlanNames} from './bindings.ts';
-import {lowerNodeBindings} from './node-bindings.ts';
+import {lowerNodeBindings,virtualEndpointSuggestion} from './node-bindings.ts';
 import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText} from './diagnostics.ts';
 import {findDataset,encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure} from './model.ts';
 import type {ModelCheckPort as ModelPort,CheckedIntent,IntentType,QueryExprType,QueryOperation} from './model.ts';
@@ -221,10 +222,22 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const findings=modelDiagnostics.map(d=>{
     const valid=(Array.isArray(d.locs)?d.locs:[]).flatMap(loc=>loc?.source==='<input>'&&loc.start&&loc.end?(()=>{const range=sourceOffsets.toChars({start:loc.start.offset,end:loc.end.offset});return range?[range]:[];})():[]);
     const fallback=modelFailure(new Error(d.message),intent,query,valid[0]);
-    const refined=['model-optional-predicate','model-parameter-type','model-filter-operation'].includes(fallback.details.code??'')&&fallback.details.end!==undefined;
+    const refined=['model-optional-predicate','model-parameter-type','model-filter-operation','relation-detail-grain'].includes(fallback.details.code??'')&&fallback.details.end!==undefined;
     return {at:refined?fallback.at:valid[0]?.start??fallback.at,...fallback.details,end:refined?fallback.details.end:valid[0]?.end,message:fallback.message,stage:'model' as const,expression:refined||!valid[0]?fallback.details.expression:source.slice(valid[0].start,valid[0].end),related:d.locs};
    });
    if(findings.length)return new DiagnosticFailure(source,findings);
+  }
+  const rawMessage=modelErrorText((error as Error).message);
+  const rawFanout=/^graph raw (?:projection|joins).*: (\S+)$/.exec(rawMessage);
+  if(intent.branches&&(rawFanout||rawMessage.includes('dimension is not authorized for grouping'))){
+   const leaves=(plan:IntentType):IntentType[]=>plan.branches?.flatMap(leaves)??[plan];
+   const candidates=leaves(intent).filter(plan=>!rawFanout||plan.steps.some(step=>step.kind==='connect'&&step.relation.id===rawFanout[1]));
+   const matching=focus?candidates.filter(plan=>[...plan.nodes,...plan.steps].some(item=>{
+    const node=modelLocations.get(item);
+    return node&&(node.sourceStart??node.at)<=focus.start&&(node.end??node.at)>=focus.end;
+   })):[];
+   const leaf=matching.length===1?matching[0]:candidates.length===1?candidates[0]:undefined;
+   if(leaf){intent=leaf;query=modelLocations.get(leaf)??query;}
   }
   const names=new Map<string,string>();
   function collect(n:Node){
@@ -267,7 +280,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      ...intent,steps:intent.steps.map(step=>step.kind==='group_by_identity'?{...step,node:target.node}:step)
     }:undefined;
     const verified=candidate&&probeRemote(candidate);
-    const suggestion=verified
+    const pairEndpoint=intent.steps.some(step=>step.kind==='connect'&&(
+     step.from===target.node&&active.includes(step.to)||step.to===target.node&&active.includes(step.from)));
+    const suggestion=pairEndpoint&&!grouped
+     ?'若每行应代表一对关联身份，保留已有分组，并在 project 前补上 group_by_identity('+alias+')。'
+     :verified
      ?'将 group_by_identity('+activeNames[0]+') 改为 group_by_identity('+alias+')，度量将按 '+alias+' 的身份计算。模型已验证当前投影可以保留。'
      :grouped
      ?'使用该身份决定的已发布属性；若需要记录级字段，保留记录粒度或选择该字段允许的聚合。'
@@ -382,11 +399,29 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const value=term.value,expr=value.kind==='output'?intent.steps.flatMap(s=>s.kind==='project'&&s.value.kind==='record'?[s.value.fields[value.name]]:[])[0]:value;
    if(expr?.kind==='member'&&present(expr.member.type).codec?.variants&&!present(expr.member.type).codec?.order?.length)return new Fault(message,modelLocations.get(term.value)?.at??query.at,{stage:'model',code:'business-ordering',reason:'该分类成员没有声明业务排序，不能按其内部编码隐式排名',suggestion:'若封闭枚举能证明结果符合展示上界，可省略 take 并展示完整分组。若需排名，按业务指标排序，并为并列追加已发布的稳定排序键。若只需显示中文标签，使用 spec.value_labels。若需按枚举业务顺序排序，使用模型发布的有序整数标签'});
   }
-  if(/graph raw (?:projection|joins)/.test(message))return new Fault('关联会展开明细行',query.at,{
-   stage:'model',code:'relation-detail-grain',
-   reason:'同一根节点身份可能对应多条关联记录，投影结果的每行粒度会变化。',
-   suggestion:'只按对端条件筛选时用 exists(Relation, from_node, to_node, peer_predicate)。若每行应代表一对关联身份，可尝试分别按两侧身份分组，并通过模型检查确认投影有效。'
-  });
+  if(/graph raw (?:projection|joins)/.test(message)){
+   const edge=intent.steps.find(step=>step.kind==='connect'&&step.relation.id===rawFanout?.[1]);
+   const projection=intent.steps.find(step=>step.kind==='project');
+   const location=projection&&modelLocations.get(projection);
+   const endpoints=edge?.kind==='connect'?[edge.from,edge.to].map(index=>{
+    const binding=query.bindings[index];
+    const fields=projection?.kind==='project'&&projection.value.kind==='record'?Object.values(projection.value.fields):[];
+    const member=fields.find(field=>field.kind==='member'&&field.node===index);
+    const authored=member&&modelLocations.get(member);
+    const alias=authored?.k==='ref'?expressionHint(authored)?.split('.')[0]:undefined;
+    return alias??binding?.displayName??names.get(binding?.name)??(binding?.name&&!/^(?:__|r\d+$)/.test(binding.name)?binding.name:undefined);
+   }):[];
+   const pair=endpoints.length===2&&endpoints.every(Boolean)
+    ?' |> group_by_identity('+endpoints[0]+') |> group_by_identity('+endpoints[1]+')'
+    :undefined;
+   return new Fault(edge?.kind==='connect'?'关联 '+edge.relation.symbol+' 会展开明细行':'关联会展开明细行',location?.at??focus?.start??query.at,{
+    stage:'model',code:'relation-detail-grain',end:location?.end,
+    expression:location?source.slice(location.sourceStart??location.at,location.end):undefined,
+    reason:'当前明细投影未按两侧身份分组，同一根节点身份可能对应多条关联记录。',
+    suggestion:pair?'若每行应代表一对关联身份，在 project 前声明'+pair+'，再投影两侧的身份键。只按对端条件筛选时用 exists。'
+     :'只按对端条件筛选时用 exists(Relation, from_node, to_node, peer_predicate)。若每行应代表一对关联身份，可尝试分别按两侧身份分组，并通过模型检查确认投影有效。'
+   });
+  }
   if(message.startsWith('graph measure source may be multiplied by a joined relation')){
    const relationId=/joined relation: (\S+)$/.exec(message)?.[1];
    const relation=Object.values(model?.relations??{}).find(candidate=>candidate.id===relationId);
@@ -792,6 +827,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  function checkGrouped(n:Node,inside:boolean,keys:Set<string>){if(n.k==='unary')checkGrouped(n.value,inside,keys);if(n.k==='ref'&&!inside&&!keys.has(n.path.join('.'))&&!keys.has(n.path[0]))err(n,'Ungrouped column '+expressionHint(n),{code:'ungrouped-column',reason:'聚合投影中的普通字段必须是当前输入的分组键；let 绑定的计划不会修改原始输入',suggestion:'若已定义 let g = rows |> group_by({...})，从 g |> project({...}) 继续，并通过 g 引用分组键；否则先按业务口径声明 group_by，或仅投影聚合值'});if(n.k==='call'){const agg=['count','sum','avg','min','max'].includes(n.name);if(inside&&agg)err(n,'Nested aggregates are unsupported');for(const a of n.args)checkGrouped(a,inside||agg,keys);}if(n.k==='binary'){checkGrouped(n.left,inside,keys);checkGrouped(n.right,inside,keys);}}
  function modelQuery(n:Node,parameters:Node[]):IntentType {
   if(!model)err(n,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'当前只完成本地检查，远端结果类型尚未由模型证明',suggestion:'配置实现 ModelCheckPort 的集成模块，再进行完整检查'});
+  n=lowerAbstractUnion(n,model!);
   const branches:IntentType[]|undefined=n.branches?.map((branch:Node)=>modelQuery(branch,parameters));
   const nodes:IntentType['nodes']=[];
   const aliases=new Map<string,number>();
@@ -962,9 +998,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
        end:step.end,
        reason:'实际端点为 '+actualFrom.symbol+' → '+actualTo.symbol+
         '。该关系要求 '+datasetSymbol(r!.from)+' → '+datasetSymbol(r!.to)+'。',
-       suggestion:candidates.length
+       suggestion:[virtualEndpointSuggestion(model!,r!,actualFrom,r!.from),
+        virtualEndpointSuggestion(model!,r!,actualTo,r!.to)].filter(Boolean).join(' ')||(candidates.length
         ?'按业务含义选择连接实际端点的已发布关系 '+candidates.join('、')+'，或按原关系声明的顺序传入对应节点。'
-        :'按原关系声明的 from/to 顺序传入对应节点，或查找连接实际端点的已发布关系。'
+        :'按原关系声明的 from/to 顺序传入对应节点，或查找连接实际端点的已发布关系。')
       });
      }
      const presence=modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);

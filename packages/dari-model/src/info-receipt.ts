@@ -75,8 +75,10 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
     if(item.kind==='AbstractDatasetUnion'){
       sections.push([`## ${heading} · AbstractDatasetUnion`,'',
         ...(item.facts.rowType?['`'+heading+' : AbstractDatasetUnion('+item.facts.rowType+')`','']:[]),
-        '使用成员数据集构造查询。',
-        ...(item.facts.datasetSymbols??item.facts.datasets).map((id:string)=>'- `'+id+'`')].join('\n'));
+        item.facts.attributes?`使用 \`from(${heading})\` 查询全部成员，或在集合名后列出本次选择的成员。`:'使用成员数据集构造查询。',
+        ...(item.facts.datasetSymbols??item.facts.datasets).map((id:string)=>'- `'+id+'`'),
+        ...Object.entries(item.facts.attributeSymbols??item.facts.attributes??{}).map(([name,members])=>
+          '- `'+name+'` · '+((members as string[]).length===item.facts.datasets.length?'全部成员':(members as string[]).map(id=>'`'+id+'`').join('、')))].join('\n'));
       continue;
     }
     if(item.kind==='Relation'&&c?.symbol&&c.from&&c.to){

@@ -1,19 +1,10 @@
+import type { AbstractDatasetUnion, VirtualSubDataset } from '../../dari-core/src/model.ts';
+export type { AbstractDatasetUnion, VirtualSubDataset };
 import { isRecord } from './host.ts';
 import type { KnowledgeNode } from './host.ts';
 
 export interface KnowledgeItem { key: string; names: string[]; doc: string }
 export const graphRoots = ['entities','datasets','dimension_groups','measure_groups','types','relations','tools'] as const;
-export interface AbstractDatasetUnion {
-  id: string;
-  rowType?: string;
-  names: string[];
-  datasets: string[];
-}
-export interface VirtualSubDataset {
-  dataset: string;
-  parent: string;
-  predicate: {member: string; equals: string};
-}
 export interface SemanticGraph {
   virtualSubDatasets?: ReadonlyMap<string, VirtualSubDataset>;
   abstractDatasetUnions?: ReadonlyMap<string, AbstractDatasetUnion>;

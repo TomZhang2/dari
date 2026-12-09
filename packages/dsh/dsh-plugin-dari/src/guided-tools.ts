@@ -86,7 +86,11 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         for(const item of data.items){
           item.dari=contracts[item.id];
           const datasetSymbol=(id:string)=>(contracts[id] as {dataset?:string}|undefined)?.dataset??id;
-          if(item.kind==='AbstractDatasetUnion')item.facts.datasetSymbols=item.facts.datasets.map(datasetSymbol);
+          if(item.kind==='AbstractDatasetUnion'){
+            item.facts.datasetSymbols=item.facts.datasets.map(datasetSymbol);
+            if(item.facts.attributes)item.facts.attributeSymbols=Object.fromEntries(
+              Object.entries(item.facts.attributes).map(([name,ids])=>[name,(ids as string[]).map(datasetSymbol)]));
+          }
           if(item.facts.virtualSubDataset){
             const parent=item.facts.virtualSubDataset.parent;
             item.facts.virtualSubDataset.parentSymbol=datasetSymbol(parent);

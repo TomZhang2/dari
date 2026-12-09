@@ -83,7 +83,13 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
     if(union){
       items.push({id,kind:'AbstractDatasetUnion',names:union.names,facts:{
         ...(union.rowType?{rowType:union.rowType}:{}),
-        datasets:union.datasets.map(dataset=>'datasets/'+encodePart(dataset))
+        datasets:union.datasets.map(dataset=>'datasets/'+encodePart(dataset)),
+        ...(union.members?{attributes:Object.fromEntries(
+          [...new Set(union.members.flatMap(member=>member.fields.map(([name])=>name)))].map(name=>[
+            name,union.members!.filter(member=>member.fields.some(([field])=>field===name))
+              .map(member=>'datasets/'+encodePart(member.dataset))
+          ])
+        )}:{})
       }});
       continue;
     }

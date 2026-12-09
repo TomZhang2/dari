@@ -1,3 +1,6 @@
+import {readAbstractDatasetUnions} from './abstract-dataset-unions.ts';
+import {readBuildInformation} from './service-metadata.ts';
+import {readVirtualSubDatasets} from './virtual-subdatasets.ts';
 import {modelErrorText,ModelCheckFailure,type InputOrigin} from '@local/dari-core';
 import {sharedTypes,show} from '@local/dari-core';
 import {Worker} from 'node:worker_threads';
@@ -15,6 +18,10 @@ type WireDataset={id:string;symbol:string;row_type?:string|null;members:WireMemb
 type WireTemplate={pivot_rank?:Pick<WireTemplate,'sql'|'bindings'>|null;union_branches?:Pick<WireTemplate,'sql'|'bindings'>[];pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings:any[];columns:(ResultColumn&{logical:string})[];max_rows:number|null};
 export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     accessSync(artifact);
+    const artifactBytes=readFileSync(artifact);
+    const metadata=readBuildInformation(artifactBytes);
+    const virtualSubDatasets=metadata?.["ontology.virtual_subdatasets"];
+    const abstractDatasetUnions=metadata?.["ontology.abstract_dataset_unions"];
     const buffer=new SharedArrayBuffer(8+8*1024*1024),state=new Int32Array(buffer,0,2),bytes=new Uint8Array(buffer,8);
     const worker=new Worker(new URL('./model-worker.mjs',import.meta.url),{execArgv:[],workerData:{buffer,artifact:pathResolve(artifact)}});
     const stats={requests:0,checkMs:[] as number[],contractMs:0};
@@ -27,17 +34,17 @@ export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
         stats.requests++;
         if(response.error){if(Array.isArray(response.error))throw new ModelCheckFailure(response.error);throw Error(modelErrorText(response.error));}return response.value;
     }
-    return buildModelBridge(request, createHash('sha256').update(readFileSync(artifact)).update(dialect).digest('hex'), dialect, stats, async ()=>{
+    return buildModelBridge(request, createHash('sha256').update(artifactBytes).update(dialect).digest('hex'), dialect, stats, async ()=>{
         if(!closed){closed=true;worker.postMessage({close:true});}
         await exited;
-    });
+    }, virtualSubDatasets, abstractDatasetUnions);
 }
 
 type RequestModel = (method:string,input:unknown,origins?:InputOrigin[],digest?:string)=>any;
 export type ModelProofs = ReturnType<Awaited<ReturnType<typeof buildModelBridge>>['proofs']>;
 
 async function buildModelBridge(request:RequestModel,implementationId:string,dialect:ModelDialect,
-    stats={requests:0,checkMs:[] as number[],contractMs:0},close=async()=>{}){
+    stats={requests:0,checkMs:[] as number[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown){
     let templates:Map<string,WireTemplate>|undefined;
     function scalar(name:string):Type{return sharedTypes[name]??{kind:'scalar',name};}
     const types:Record<string,Type>=Object.create(null),businessTypes=new Map<string,Type>(),resolvingMeans=new Set<string>();
@@ -111,7 +118,10 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             measures
         });
     }
+    const datasetIds=new Set(Object.values(datasets).map(dataset=>dataset.id));
     const model:ModelCheckPort={
+        ...(abstractDatasetUnions===undefined?{}:{abstractDatasetUnions:readAbstractDatasetUnions(abstractDatasetUnions,id=>datasetIds.has(id))}),
+        ...(virtualSubDatasets===undefined?{}:{virtualSubDatasets:readVirtualSubDatasets(virtualSubDatasets,id=>datasetIds.has(id))}),
         contractId:contract.contract_id,
         supportsLiteralFalse:contract.supports_literal_false===true,
         implementationId,
@@ -189,7 +199,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined};
     }
     return {model,bind,stats,contract,codecs,codecModuleSource:contract.codec_module,
-        proofs(){return {contract,implementationId,dialect,templates:[...(templates??[])]};},
+        proofs(){return {contract,implementationId,dialect,virtualSubDatasets,abstractDatasetUnions,templates:[...(templates??[])]};},
         startProofs(){templates=new Map();},
         resetProofs(){templates=undefined;},
         checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect}});},
@@ -204,5 +214,5 @@ export function replayModel(proofs:ModelProofs){
         const template=digest===undefined?undefined:templates.get(digest);
         if(!template)throw Error('Missing checked model template for this intent');
         return template;
-    },proofs.implementationId,proofs.dialect);
+    },proofs.implementationId,proofs.dialect,undefined,undefined,proofs.virtualSubDatasets,proofs.abstractDatasetUnions);
 }

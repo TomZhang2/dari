@@ -1,5 +1,15 @@
 import {Fault,type Node} from './syntax.ts';
-import {findDataset,type ModelCheckPort as ModelPort,type DatasetSymbol} from './model.ts';
+import {findDataset,type ModelCheckPort as ModelPort,type DatasetSymbol,type RelationSymbol} from './model.ts';
+
+export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbol,dataset:DatasetSymbol,endpoint?:string):string|undefined {
+ const subset=model.virtualSubDatasets?.get(dataset.id);
+ if(!subset||(endpoint?subset.parent!==endpoint:![relation.from,relation.to].includes(subset.parent)))return;
+ const parent=Object.values(model.datasets).find(candidate=>candidate.id===subset.parent);
+ if(!parent)return;
+ const {member,equals}=subset.predicate;
+ return '将 '+dataset.symbol+' 改为其父数据集 '+parent.symbol+' 以匹配关系端点。'
+  +'要保留原子集口径，请在父数据集节点上加筛选 '+member+' == '+equals+'，并显式处理可空谓词。';
+}
 
 // Postfix bindings name nodes, while the expression continues to carry a plan.
 // Lower to the same explicit endpoints consumed by the model proof ABI.
@@ -11,13 +21,15 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
  const names=new Set(block.bindings.map((b:Node)=>b.name)),nodes:Node[]=[],datasets=new Map<string,DatasetSymbol>(),currents=new Map<string,string>();
  let next=0;
  const ref=(name:string,at:number):Node=>({k:'ref',path:[name],at});
- function add(name:string,dataset:DatasetSymbol,at:number,binding?:Node){
+ function add(name:string,dataset:DatasetSymbol,at:number,binding?:Node,source?:Node){
   if(name==='out'||names.has(name))fail(block,'Duplicate or reserved node binding '+name);
   names.add(name);datasets.set(name,dataset);currents.set(name,name);
-  nodes.push({k:'let',name,nameAt:binding?.nameAt,displayName:binding?.displayName,value:{k:'call',name:'from',args:[ref(dataset.symbol,at)],at},at});
+  nodes.push({k:'let',name,nameAt:binding?.nameAt,displayName:binding?.displayName,value:source??{k:'call',name:'from',args:[ref(dataset.symbol,at)],at},at});
  }
  function dataset(call:Node):DatasetSymbol{
   const arg=call.args[0];
+  const union=arg?.k==='ref'&&arg.path.length===1?model?.abstractDatasetUnions?.get(arg.path[0]):undefined;
+  if(union?.members)return {id:union.id,symbol:union.id,kind:'dataset',members:{}};
   if(call.args.length!==1||arg.k!=='ref'||arg.path.length!==1||!model)return fail(call,'from requires a published Dataset symbol');
   return findDataset(model,arg.path[0])??fail(call,'from requires a published Dataset symbol');
  }
@@ -25,7 +37,10 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
   const bound=start.k==='alias'?start:undefined,first=bound?.value??start;
   let current:string,root:Node;
   if(first.k==='call'&&first.name==='from'){
-   current=bound?.name??'__node_'+next++;add(current,dataset(first),first.at,bound);root=ref(current,first.at);
+   current=bound?.name??'__node_'+next++;
+   const source=dataset(first);
+   add(current,source,first.at,bound,model?.abstractDatasetUnions?.has(source.id)?first:undefined);
+   root=ref(current,first.at);
   }else if(first.k==='ref'&&first.path.length===1&&currents.has(first.path[0])){
    root=bound??first;current=currents.get(first.path[0])!;
   }else {
@@ -66,7 +81,7 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
      {
       code: 'relation-endpoint-mismatch',
       reason: `关系 ${relation!.symbol} 的端点为 ${endpointSymbol(relation!.from)} → ${endpointSymbol(relation!.to)}。`,
-      suggestion: '单参数 connect 从管道当前节点继续。若要从当前计划中先前接入的节点分支，请声明所需节点，并按关系发布的端点顺序使用 connect(Relation, from_node, to_node)。',
+      suggestion: virtualEndpointSuggestion(model!,relation!,source!)??'单参数 connect 从管道当前节点继续。若要从当前计划中先前接入的节点分支，请声明所需节点，并按关系发布的端点顺序使用 connect(Relation, from_node, to_node)。',
      },
     );
    }
