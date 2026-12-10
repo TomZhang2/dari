@@ -2,7 +2,9 @@
 
 ## 趋势图按窗口排名选线
 
-用 `pivot` 按窗口度量选线时，可写 `rank_columns: [desc(window_measure($.rate)), asc($.key)]`。将 `rate` 和 `key` 换成投影的度量和序列键，`max_columns` 指定保留的序列数。数据库按完整窗口计算同一度量的排名，并返回入选序列各时间桶的值。
+用 `pivot` 按窗口度量选线时，可写 `rank_columns: [desc(window_measure($.rate)), asc($.key)]`。`rate` 是投影值，`key` 是序列键，`max_columns` 指定保留的序列数。
+
+若先按「接口 × 小时」分组，再投影 `rate: avg(原始采样)`，图上每个点是该小时的均值。`window_measure($.rate)` 复用这个 `avg`，按接口对整个窗口的有效原始采样重新求均值并排名。若另查有界图例表，也按整个窗口的原始采样求均值，沿用相同的筛选条件和并列规则。
 
 接口趋势使用接口 ID 作为 `pivot` 的序列键和排名并列键。图例可以从同口径的有界接口表读取。该表将接口 ID 投影为非空的 `value`，并投影非空文本列 `device` 和 `iface`。在图表中配置 `value_labels: {port: $.port.lookup!(picked, ["device", "iface"])}`，图例便会显示「设备 / 接口」。省略列名数组时读取 `label` 列。每个键只可出现一次，未匹配的序列默认显示原值。
 

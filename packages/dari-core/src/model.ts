@@ -8,8 +8,16 @@ export const MODEL_ABI_VERSION='dari-model/v3';
 export type ValueCodec={variants?:readonly string[];order?:readonly string[];operations?:readonly string[];parse(value:unknown):unknown;encode(value:unknown):unknown;decode(value:unknown):unknown};
 
 // Exported identities are static model symbols, never runtime String parameters.
+export type GroupingDimension = {
+    name:string;
+    keys:readonly string[];
+    nullable_keys:readonly string[];
+    description:string;
+    lookup_identity?:string|null;
+    lookup_domain?:string|null;
+};
 export type DatasetSymbol = {
-    kind:'dataset'; id:string; symbol:string; rowType?:string; identityKeys?:readonly string[]; identityAttributes?:readonly string[]; members:Record<string,MemberSymbol>;
+    kind:'dataset'; id:string; symbol:string; rowType?:string; dimensions?:readonly GroupingDimension[]; grainKeys?:readonly string[]; identityKeys?:readonly string[]; identityAttributes?:readonly string[]; members:Record<string,MemberSymbol>;
 };
 export type MemberCapabilities = {projectable:boolean;groupable:boolean;filters:readonly string[];orderable:boolean};
 export type MemberSymbol = {

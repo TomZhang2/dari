@@ -17,9 +17,14 @@ try {
  assert.deepEqual(tools.map(t=>t.name).sort(),['report_extract_dari','move_entry','remove_file','dari_vocab','dari_kg_discover','dari_kg_routes','dari_kg_info','dari_check','dari_submit','dari_renew_context'].sort());
  const aligned=await call('dari_vocab',{query:'告警'});assert.equal(aligned.answer,'词汇参考');assert.deepEqual(asks,['告警']);
  await assert.rejects(call('dari_vocab',{query:' '}),/需要一个问题/);
- const {data}=await call('dari_kg_info',{ids:['help/remote/grouping','help/local','help/../x']});
- assert.equal(data.manuals[0].id,'help/remote/grouping');
- assert.deepEqual(data.errors.map((error:any)=>error.id),['help/local','help/../x']);
+ const ids=['help::RULES','help::WORK_METHODS','ops::pivot','ops::take_opt','figures::Table','figures::LineChart'];
+ const {data}=await call('dari_kg_info',{ids:[...ids,'help/remote/grouping','help/operators/pivot',
+  'help/figures/LineChart','help::LOCAL','ops::join','help/../x']});
+ assert.deepEqual(data.manuals.map(({id}: {id:string})=>id),
+  [...ids,'help/remote/grouping','help/operators/pivot','help/figures/LineChart']);
+ assert.equal(data.manuals[2].body,data.manuals[7].body);
+ assert.equal(data.manuals[5].body,data.manuals[8].body);
+ assert.deepEqual(data.errors.map((error:any)=>error.id),['help::LOCAL','ops::join','help/../x']);
  mkdirSync(join(root,'reports'));
  const local=join(root,'reports/a.dari');writeFileSync(local,'data a = 1; answer tree! { Answer [p [UseValue(ref=a)]] };');
  for(const path of ['reports/a.dari','./reports/a.dari',local])assert.equal(readDariSource(root,path,'test').file,'reports/a.dari');

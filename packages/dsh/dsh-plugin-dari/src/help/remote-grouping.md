@@ -7,13 +7,28 @@ data rows = query_remote! {
     let a = from(demo::Items);
     let grouped = a |> group_by({category: a.category});
     let output = grouped |> project({category: grouped.category, total: count()});
-    output |> order_by(asc(output.category)) |> top(10)
+    output |> order_by(desc(output.total)) |> top(10)
 };
 ```
 
+数据集的 `info` 会列出模型发布的维度及完整键。复合维度用一个键对象表达，内层列名供后续投影引用。可空复合维度在整个键外选择 `deny_none` 或 `allow_none`。
+
+```dari
+data counts = query_remote! {
+    let events = from(demo::Events).as!(e);
+    let grouped = events |> group_by({
+        subject: deny_none({kind: e.subject_kind, id: e.subject_id})
+    });
+    let totals = grouped |> project({kind: grouped.kind, id: grouped.id, n: count()});
+    totals |> order_by(desc(totals.n)) |> top(5)
+};
+```
+
+`deny_none` 在聚合前剔除任一键分量缺失的输入行。`allow_none` 将缺失的整个维度合为一个空值，输出各分量均为空。若同时添加另一独立维度，空值组仍按该维度细分。示例中的数据集及维度成员以实际模型的 `info` 为准。
+
 在同一个 `query_remote!` 中，已投影的分组结果也可以接 `group_by` 和 `project`，再排序限行。例如先投影每台设备的自然日和日均值，再按设备分组，用 `avg(daily.daily_rate)` 对日均值取等权平均，最后 `order_by(...)` 接 `top(5)`。若要统计有效日数，在第一次分组前筛掉空采样。 分组投影也支持 `count_distinct(input.column)`，按组对已投影的列去重计数，忽略空值。
 
-只按模型身份分组时可用 `group_by_identity(node)`，见 `help/remote/identity`。
+只按模型身份分组时可用 `group_by_identity(node)`，见 `help::REMOTE_IDENTITY`。
 
 ## 按整体均值筛选投影结果
 

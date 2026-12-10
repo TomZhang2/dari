@@ -5,8 +5,12 @@
 两支已将同一指标的逐条采样投影为 `cpu` 时，可以在合并后用空键分组，对全部非空采样等权求均值。聚合投影返回一行，直接结束远端查询。
 
 ```dari
-let merged = net |> union_all(pon);
-merged |> group_by({}) |> project({avg_cpu: avg(merged.cpu), n: count()})
+data totals = query_remote! {
+    # 在块内先定义 net 和 pon 两个分支。
+    let merged = net |> union_all(pon);
+    let grouped = merged |> group_by({});
+    grouped |> project({avg_cpu: avg(merged.cpu), n: count()})
+};
 ```
 
 `n` 是合并后的总行数，均值为 `None` 表示没有有效采样。

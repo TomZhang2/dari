@@ -38,9 +38,13 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   fail(projection??source,'Project a named record of '+union.id+' attributes');
  const filters:Node[]=query.steps.slice(0,projectionIndex);
  const tail:Node[]=query.steps.slice(projectionIndex+1);
- for(const step of [...filters,...tail]){
-  if((filters.includes(step)?step.name!=='filter':!['order_by','top','truncate'].includes(step.name)))
-   fail(step,'Use filter before project and order_by with top or truncate after project on '+union.id);
+ for(const step of filters){
+  if(step.name!=='filter')fail(step,'Use filter before projecting '+union.id);
+ }
+ const composed=tail[0]?.name==='group_by'||tail[0]?.name==='filter';
+ for(const step of tail){
+  if(!['filter','group_by','project','order_by','top','truncate'].includes(step.name))
+   fail(step,'Use projected columns for filtering, grouping or ranking '+union.id);
  }
  const fields=projection.args[0].fields.map((field:Node)=>{
   const value=field.value;
@@ -72,6 +76,6 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   return {...query,bindings:[{...binding,value:branchSource}],steps:[...filters.map(lowerPredicate),cast,projected],
    editorBindings:undefined};
  });
- if(branches.length===1)return {...branches[0],steps:[...branches[0].steps,...tail]};
- return {...query,bindings:[],branches,steps:tail,editorBindings:undefined};
+ if(branches.length===1&&!composed)return {...branches[0],steps:[...branches[0].steps,...tail]};
+ return {...query,bindings:[],branches,steps:tail,abstractUnion:true,...(branches.length===1?{regroup:true}:{}),editorBindings:undefined};
 }

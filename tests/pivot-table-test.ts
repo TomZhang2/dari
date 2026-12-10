@@ -42,6 +42,18 @@ for (const axis of ['$.rate', '$.device + 1']) {
  assert.match(diagnostic.suggestion!,/LineChart\(data = hourly\)/);
 }
 const unbounded=source.replace(/ let selected=.*;\n/, '').replace('grouped=selected','grouped=a');
+const topLevelPivot='data result = pivot(rows, {}); answer tree! {Answer []};';
+const [topLevelDiagnostic]=analyze(topLevelPivot,model,{host:dariHost}).diagnostics;
+assert.equal(topLevelDiagnostic.code,'plan-operator-context');
+assert.match(topLevelDiagnostic.suggestion!,/ops::pivot/);
+for (const limit of ['top', 'truncate']) {
+ const invalid=source.replace(' grouped |> pivot(', ` let limited=grouped |> order_by(asc(grouped.hour)) |> ${limit}(4);\n limited |> pivot(`);
+ const [diagnostic]=analyze(invalid,model,{host:dariHost,enableLocalQuery:false}).diagnostics;
+ assert.equal(diagnostic.code,'pivot-after-row-limit');
+ assert.equal(diagnostic.at,invalid.indexOf('pivot('));
+ assert.ok(diagnostic.reason?.includes(limit));
+ assert.ok(diagnostic.suggestion?.includes('rank_columns: [desc(window_measure($.rate)), asc($.device)]'));
+}
 assert.throws(()=>check(source.replace('index:$.hour','index:grouped.hour'),model,{host:dariHost}),/pivot index requires a direct projected field selector of the form \$\.field/);
 assert.throws(()=>check(source.replace('index:$.hour','x:$.hour'),model,{host:dariHost}),/missing index.*unknown x/);
 const nullableAxis:ModelPort={
@@ -60,6 +72,13 @@ assert.throws(()=>check(thirteen,model,{host:dariHost}),/column bound 13 exceeds
 const ranked=unbounded.replace('max_columns:12','max_columns:12,rank_columns:[desc(sum($.rate)),asc($.device)]');
 assert.doesNotThrow(()=>check(ranked,model,{host:dariHost}));
 assert.throws(()=>check(ranked.replace(',asc($.device)',''),model,{host:dariHost}),/Use rank_columns/);
+const windowRanked=ranked.replace('sum($.rate)','window_measure($.rate)');
+assert.doesNotThrow(()=>check(windowRanked,model,{host:dariHost}));
+const nestedAverage=windowRanked.replace('window_measure($.rate)','window_measure(avg($.rate))');
+const [windowDiagnostic]=analyze(nestedAverage,model,{host:dariHost}).diagnostics;
+assert.equal(windowDiagnostic.code,'pivot-window-measure-input');
+assert.equal(windowDiagnostic.at,nestedAverage.indexOf('avg($.rate)'));
+assert.match(windowDiagnostic.suggestion!,/window_measure\(\$\.rate\)/);
 function closedDeviceModel(size:number):ModelPort {
  const variants=Array.from({length:size},(_,i)=>'d'+i);
  const identity=(value:unknown)=>value;

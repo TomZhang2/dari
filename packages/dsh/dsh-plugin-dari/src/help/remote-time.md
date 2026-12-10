@@ -1,5 +1,7 @@
 # 远端地区分桶和两期比较
 
+用 `help::TIME` 在顶层计算完整小时或自然日窗口，再用窗口端点筛选原始采样。按小时聚合使用模型发布的小时键。
+
 按实体计算当地日均值时，在 `group_by` 中声明实体身份和 `calendar_bucket(sample.ts, CalendarUnit::Day, ctx.tz)`，再用 `avg(采样列)` 计算。随后可按实体再次分组，用 `max(日均值)` 取得窗口内的最大日均值。
 
 两期比较可绑定 `let populations = l |> pair(r) |> ...; let output = populations |> project({...});`，使用 `l |> pair(r)`，两端分别声明独立节点及 Relation，再分别 `group_by_identity` 声明对齐身份，filter 划定各期完整输入。每端投影一个度量；`order_by(desc(growth_rate(output.after,output.before)))`、difference、ratio 在数据库内比较并排名，最后用 top 或 truncate。增长率分母非正或比率分母为零时不参与对应排名。多个指标的劣化比较可以分别查询各指标，然后统一投影同一 Schema，通过 union_all 合并，再排序取前 N；不能把不同量纲的绝对差直接排名。

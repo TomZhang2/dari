@@ -675,6 +675,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(t.codec?.variants)err(n,'Use a static enum variant: '+n.name+'::Variant');
     else assign(n.args[0],t.inner!,env);return t;
    }
+   if(n.name==='pivot')err(n,'pivot requires a remote query pipeline',{
+    code:'plan-operator-context',
+    reason:'pivot 消费远端计划中已投影的行。',
+    suggestion:'在 query_remote! 内写 rows |> pivot({...})。用 dari_kg_info 点读 ops::pivot 查看完整参数。'
+   });
    if(['take_opt','truncate','top','filter','project','order_by','group_by','group_by_identity','distinct','from','join','left_join','semi_join','anti_join','union','union_all','intersect','except'].includes(n.name)){
     const input=n.args[0],name=input?(input.end!==undefined?source.slice(input.sourceStart??input.at,input.end):expressionHint(input)??'prepared'):'prepared';
     if(n.name==='take_opt'&&input){
@@ -929,6 +934,70 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   return {...query,steps:[...query.steps.slice(0,first),group,
    {...project,args:[{...record,fields}]},...query.steps.slice(projectIndex+1)]};
  }
+ function dimensionGroupKeys(query:Node, keys:Node[]):Node[] {
+  const datasets=new Map<string,DatasetSymbol>();
+  for(const binding of query.bindings){
+   const symbol=binding.value.args?.[0]?.path?.[0];
+   const dataset=symbol&&findDataset(model!,symbol);
+   if(dataset)datasets.set(binding.name,dataset);
+  }
+  const policies=['allow_none','deny_none','not_none'];
+  const member=(value:Node):Node|undefined=>{
+   const ref=value.k==='call'&&policies.includes(value.name)?value.args[0]:value;
+   return ref?.k==='ref'&&ref.path.length===2?ref:undefined;
+  };
+  const explicit=new Set<Node>();
+  const fields=keys.flatMap(field=>{
+   const value=field.value;
+   const wrapped=value.k==='call'&&policies.includes(value.name);
+   const record=wrapped?value.args[0]:value;
+   if(record?.k!=='object')return [field];
+   const parts:Node[]=record.fields;
+   const refs=parts.map(part=>member(part.value));
+   const first=refs[0]?.path[0];
+   const dataset=typeof first==='string'?datasets.get(first):undefined;
+   const dimension=dataset?.dimensions?.find(d=>d.keys.length>1&&d.keys.length===parts.length&&
+    d.keys.every(key=>refs.some(ref=>ref&&ref.path[0]===first&&ref.path[1]===key)));
+   if(!dimension||parts.some(part=>part.value.k!=='ref'))return err(record,'Composite group key must match a published dimension',{
+    code:'dimension-key',reason:'复合键须完整使用同一个数据集维度的成员。',
+    suggestion:'用 info 查看数据集的分组维度和完整键。'
+   });
+   if(wrapped&&value.args.length!==1)return err(value,value.name+' requires one key record');
+   if(dimension.nullable_keys.length&&!wrapped)return err(value,'Nullable dimension '+dimension.name+' requires allow_none or deny_none',{
+    code:'dimension-null-policy',suggestion:'将完整键写入 allow_none({...}) 或 deny_none({...})。'
+   });
+   const missing=parts.filter(part=>dimension.nullable_keys.includes(part.value.path[1])).map(part=>part.value);
+   return parts.map(part=>{
+    const ref=part.value;
+    explicit.add(ref);
+    const isNullable=dimension.nullable_keys.includes(ref.path[1]);
+    if(value.name==='allow_none'&&missing.some(key=>key!==ref))
+     return {...part,value:{...ref,k:'call',name:'dimension_null_key',dimensionNullKey:true,args:[ref,...missing.filter(key=>key!==ref)]}};
+    if(wrapped&&value.name!=='allow_none'&&isNullable)
+     return {...part,value:{...ref,k:'call',name:'deny_none',args:[ref]}};
+    return part;
+   });
+  });
+  for(const field of fields){
+   const ref=member(field.value);
+   if(!ref||explicit.has(ref))continue;
+   const [alias,key]=ref.path;
+   const dimensions=datasets.get(alias)?.dimensions??[];
+   const candidates=dimensions.filter(d=>d.keys.length>1&&d.keys.includes(key));
+   if(!candidates.length||dimensions.some(d=>d.keys.length===1&&d.keys[0]===key))continue;
+   const complete=candidates.some(d=>d.keys.every(part=>fields.some(f=>{
+    const other=member(f.value);
+    return other!==undefined&&other.path[0]===alias&&other.path[1]===part;
+   })));
+   const excludesMissing=field.value.k==='call'&&['deny_none','not_none'].includes(field.value.name);
+   if(!complete||!excludesMissing)return err(field.value,'Incomplete grouping dimension for '+expressionHint(ref),{
+    code:'dimension-key',end:field.value.end,
+    reason:'该成员属于复合维度 '+candidates.map(d=>d.name+' ['+d.keys.join(', ')+']').join('、')+'。',
+    suggestion:'在 group_by 中声明完整键。可空维度用 allow_none({...}) 保留空组，或用 deny_none({...}) 排除未匹配行。'
+   });
+  }
+  return fields;
+ }
  function modelQuery(n:Node,parameters:Node[],sourceGroupKeys:readonly Node[]=[]):IntentType {
   if(!model)err(n,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'当前只完成本地检查，远端结果类型尚未由模型证明',suggestion:'配置实现 ModelCheckPort 的集成模块，再进行完整检查'});
   n=lowerAbstractUnion(n,model!,(alias,rootType)=>{
@@ -948,7 +1017,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const group:Node=n.steps[groupIndex],project:Node|undefined=n.steps[groupIndex+1];
    if(group.args.length!==1||group.args[0].k!=='object')err(group,'group_by requires one key record');
    if(project?.name!=='project'||project.args.length!==1||project.args[0].k!=='object')err(group,'Remote group_by requires a following project with named columns');
-   const keys:Node[]=group.args[0].fields;
+   const keys=dimensionGroupKeys(n,group.args[0].fields);
    groupKeys=keys;
    const resultFields:Node[]=project!.args[0].fields;
    const inputFields:Node[]=[];
@@ -958,7 +1027,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     inputFields.push({k:'field',name,value,at:value.at,end:value.end});
     return {...output(name,value.at),end:value.end};
    };
-   const groupedKeys=keys.map(field=>({...field,value:input(field.value)}));
+   const groupedKeys=keys.map(field=>{
+    const value=field.value;
+    return {...field,value:value.dimensionNullKey
+     ?{...value,args:value.args.map(input)}:input(value)};
+   });
    const condition=(value:Node):Node=>{
     if(value.k==='call'&&value.name==='unwrap_or'&&value.args.length===2)
      return {...value,args:[condition(value.args[0]),value.args[1]]};
@@ -989,6 +1062,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     {...project!,args:[{...project!.args[0],fields}]},
     ...n.steps.slice(groupIndex+2)
    ]};
+  }
+  if(n.regroup&&n.branches?.length===1&&['filter','group_by'].includes(n.steps[0]?.name)){
+   const source=n.branches[0];
+   const lowered=lowerAbstractUnion(source,model!,()=>{});
+   if(lowered.abstractUnion&&!lowered.regroup&&lowered.steps.length===0)
+    n={...n,branches:lowered.branches,regroup:false};
   }
   const branches:IntentType[]|undefined=n.branches?.map((branch:Node)=>modelQuery(branch,parameters,groupKeys));
   const nodes:IntentType['nodes']=[];
@@ -1021,7 +1100,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     });
     err(value,'Remote aggregate '+value.name+' requires an explicit group_by before project',{
      code:'remote-aggregate-group-by',end:value.end,
-     suggestion:'按题目口径用 group_by({键: 来源.字段}) 声明分组键，随后在 project 中计算。若需汇总全部匹配行，使用 group_by({})。参见 help/remote/grouping'
+     suggestion:'按题目口径用 group_by({键: 来源.字段}) 声明分组键，随后在 project 中计算。若需汇总全部匹配行，使用 group_by({})。参见 help::REMOTE_GROUPING'
     });
    }
    // Pure scalar computations can be evaluated before the remote query.
@@ -1200,6 +1279,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const [record]=step.args;
     if(step.args.length!==1||record.k!=='object')err(step,step.name+' requires a record');
     const fields:Record<string,QueryExprType>=Object.create(null);
+    const groupKey=(value:Node):QueryExprType=>{
+     if(n.regroup&&value.dimensionNullKey){
+      const call:QueryExprType={kind:'call',name:value.name,args:value.args.map(expression)};
+      modelLocations.set(call,value);
+      return call;
+     }
+     return expression(value);
+    };
     const aggregate=(value:Node):QueryExprType=>{
      if(value.k==='binary'&&['+','-','*'].includes(value.op))
       return {kind:'binary',op:value.op,left:aggregate(value.left),right:aggregate(value.right)};
@@ -1214,10 +1301,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     };
     for(const {name,value} of record.fields){
      if(Object.hasOwn(fields,name))err(value,'Duplicate field '+name);
-     fields[name]=step.name==='project'?aggregate(value):expression(value);
+     fields[name]=step.name==='project'?aggregate(value):groupKey(value);
     }
     steps.push({kind:step.name==='group_by'?'group_by':'project',value:{kind:'record',fields}});
-   }else if((n.regroup||steps.at(-1)?.kind==='top_per')&&step.name==='filter'){
+   }else if((branches||steps.at(-1)?.kind==='top_per')&&step.name==='filter'){
     const [authored]=step.args;
     const wrapper=authored?.k==='call'&&authored.name==='unwrap_or'?authored:undefined;
     const predicate=wrapper?.args[0]??authored;
@@ -1335,6 +1422,15 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      const [score,tie]=rank.items??[];
      const selects=(node:Node|undefined,field:string)=>node?.k==='projection'&&node.path.length===1&&node.path[0]===field;
      const metric=score?.args?.[0];
+     const rankInput=metric?.args?.[0];
+     if(metric?.k==='call'&&metric.name==='window_measure'&&metric.args.length===1&&
+        rankInput?.k==='call'&&rankInput.name==='avg'&&rankInput.args.length===1&&selects(rankInput.args[0],values)){
+      err(rankInput,'window_measure requires the projected value field directly',{
+       code:'pivot-window-measure-input',end:rankInput.end,
+       reason:'window_measure 复用投影列的聚合定义，按序列在完整窗口内重新计算。',
+       suggestion:'把 '+expressionHint(metric)+' 改为 window_measure($.'+values+')。若要按整窗采样均值排名，在 project 中用 avg(采样列) 定义 '+values+'。'
+      });
+     }
      if(rank.k!=='array'||rank.items.length!==2||score.k!=='call'||score.name!=='desc'||score.args.length!==1||
       metric?.k!=='call'||!['sum','window_measure','first_last_decline'].includes(metric.name)||metric.args.length!==1||!selects(metric.args[0],values)||
       tie.k!=='call'||tie.name!=='asc'||tie.args.length!==1||!selects(tie.args[0],columns)){
@@ -1737,7 +1833,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    try{if(!model)err(d.value,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'远端结果类型尚未由模型证明；独立本地节点仍会继续检查',suggestion:'配置实现 ModelCheckPort 的集成模块后完成远端证明'});d.value=lowerNodeBindings(d.value,model);}catch(error){finding(error);failed.add(d.name);continue;}
   }
   if(d.k==='declaration'&&hasPlanBindings(d.value)){
-   try{const expanded=lowerPlanBindings(d,()=>`@block/${localId++}`,new Set(p.bindings.keys()));declarations.splice(declarationIndex,1,...expanded);declarationIndex--;}
+   try{const expanded=lowerPlanBindings(d,()=>`@block/${localId++}`,new Set(p.bindings.keys()),symbol=>model?.abstractDatasetUnions?.has(symbol)??false);declarations.splice(declarationIndex,1,...expanded);declarationIndex--;}
    catch(error){finding(error);failed.add(d.name);}
    continue;
   }

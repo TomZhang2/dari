@@ -1,3 +1,4 @@
+import type {GroupingDimension} from "../../dari-core/src/model.ts";
 import {memberDirectory,type DirectoryMember} from './member-directory.ts';
 import {isDeepStrictEqual} from 'node:util';
 import type {RenderBlock} from './host.ts';
@@ -120,7 +121,22 @@ ${manual.body}`);
           details.push('- 所属 AbstractDatasetUnion '+facts.abstractDatasetUnions.map((id:string)=>'`'+id+'`').join('、'));
 
         if(facts.kind==='Event')details.push('每行是一条事件记录。');
+        const grainKeys:readonly string[] = c.grainKeys??[];
+        if(grainKeys.length)details.push('源记录唯一键为 '+grainKeys.map(key=>'`'+key+'`').join(' + ')+'。');
         if(facts.clock&&facts.kind==='Event')details.push('时间口径为事件发生时间。');
+        const dimensions:readonly GroupingDimension[] = c.dimensions??[];
+        if(dimensions.length){
+          details.push('', '### 分组维度', '');
+          for(const dimension of dimensions){
+            const [identity,domain]=[dimension.lookup_identity,dimension.lookup_domain];
+            const policy=dimension.keys.length>1&&dimension.nullable_keys.length
+              ?'，可空，分组时对整个键选择 `allow_none({...})` 或 `deny_none({...})`'
+              :dimension.nullable_keys.length?'，可空':'';
+            details.push('- `'+dimension.name+'` · '+dimension.keys.map(key=>'`'+key+'`').join(' + ')+policy+
+              (dimension.description?'。'+dimension.description:'')+
+              (identity&&domain?' 排除空值并保留完整键后，可用 `lookup_identity(rows.'+identity+', rows.'+domain+', "device_name")` 补设备名。':''));
+          }
+        }
 
         const members: DirectoryMember[] = c.members??[];
         const parentCard=parent&&datasets.get(parent.parent);

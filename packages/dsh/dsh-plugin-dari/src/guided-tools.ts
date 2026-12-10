@@ -7,7 +7,7 @@ import {searchPoints,routePoints} from '@local/dari-model';
 import { readPoints } from '@local/dari-model';
 import { isRecord, type ToolDefinition, type ToolExec } from '@local/dari-model';
 import type { Knowledge } from '@local/dari-model';
-import type { Manual } from './help-files.ts';
+import {canonicalManualId, isManualId, type Manual} from './help-files.ts';
 import { OBJECT_OUTPUT } from '@local/dari-model';
 
 /** Agent surface: fixed knowledge queries and built-in technical manuals. */
@@ -132,13 +132,13 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       if(!Array.isArray(args.ids)||args.ids.length<1||args.ids.length>64||args.ids.some(id=>typeof id!=='string'))
         throw new Error('info accepts ids: 1..64 exact knowledge or manual IDs');
       const ids=[...new Set<string>(args.ids)];
-      const modelIds=ids.filter(id=>!id.startsWith('help/'));
-      const manualIds=ids.filter(id=>id.startsWith('help/'));
+      const modelIds=ids.filter(id=>!isManualId(id));
+      const manualIds=ids.filter(isManualId);
       const help=manualIds.flatMap(id=>{
-        const manual=manuals.get(id);
-        return manual?[manual]:[];
+        const manual=manuals.get(canonicalManualId(id));
+        return manual?[{...manual,id}]:[];
       });
-      const helpErrors=manualIds.filter(id=>!manuals.has(id)).map(id=>({id,error:'当前环境没有此分册，请使用 dari-work 列出的分册 ID。'}));
+      const helpErrors=manualIds.filter(id=>!manuals.has(canonicalManualId(id))).map(id=>({id,error:'当前环境没有此分册，请使用 dari-work 列出的分册 ID。'}));
       if(!modelIds.length)return {ok:true,data:{items:[],manuals:help,errors:helpErrors}};
       const {model,data}=await modelInfo(modelIds,exec);
       return {ok:true,model,data:{...data,manuals:help,errors:[...(data.errors??[]),...helpErrors]}};

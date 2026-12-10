@@ -106,7 +106,7 @@ Dari 将 `cast_as(模型类型)` 编入远端意图。步骤的 `kind` 为 `cast
 data matches = query_remote! {
   let d = from(ic::DEVICE_ALL);
   let matched = d |> filter(unwrap_or!(d.sn == "SN-001", False));
-  let output = matched |> project({name: d.name, ip: d.ip, kind: d._kind});
+  let output = matched |> project({name: d.name, ip: d.ip, kind: d.resource_kind});
   output |> order_by(asc(output.name)) |> truncate(20)
 };
 ```

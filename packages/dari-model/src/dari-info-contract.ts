@@ -52,7 +52,7 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
    const castTargets=[...model.castTargets??[]].filter(([,cast])=>cast.sources.includes(dataset.symbol)).map(([target])=>target);
    if(id!==undefined){const member=Object.values(dataset.members).find(m=>m.id===id&&m.kind===(point.dimension?'dimension':'measure'));if(member)value={dataset:dataset.symbol,rowType:dataset.rowType,...memberContract(member),castTargets};}
    else if(point.kind==='Field'&&point.members)value={dataset:dataset.symbol,rowType:dataset.rowType,members:Object.values(dataset.members).filter(m=>point.members!.some(p=>p.kind===m.kind&&p.id===m.id)).map(memberContract)};
-   else if(point.kind==='Dataset')value={dataset:dataset.symbol,rowType:dataset.rowType,castTargets,members:Object.values(dataset.members).map(memberContract),relations:relations.filter(r=>r.from===dataset.id||r.to===dataset.id)};
+   else if(point.kind==='Dataset')value={dataset:dataset.symbol,rowType:dataset.rowType,grainKeys:dataset.grainKeys,dimensions:dataset.dimensions,castTargets,members:Object.values(dataset.members).map(memberContract),relations:relations.filter(r=>r.from===dataset.id||r.to===dataset.id)};
   }else if(point.datasets)value={datasets:point.datasets.flatMap(id=>datasets.filter(d=>d.id===id).map(d=>({id:d.id,symbol:d.symbol})))};
   else if(point.type){const type=Object.values(model.types??{}).find(t=>typeId(t.name)===point.type);if(type){const c=typeContract(type);if(point.variant){if(type.codec?.variants?.includes(point.variant)&&c.typeSymbol)value={symbol:c.typeSymbol+'::'+point.variant,type:c.type};}else value=c;}}
   return [point.id,value??{available:false}];
