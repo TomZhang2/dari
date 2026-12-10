@@ -190,6 +190,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   return {kind:'relation',language:'select',bindings,start,steps:[],scope:resultScope,row:ref('out',n.at),projected:!joined,key:{}};
  }
  function apply(input:Relation,operation:Node):Relation{
+  if(input.steps.at(-1)?.name==='into_opt')fail(operation,'into_opt must end the query');
   if(joins.has(operation.name)||sets.has(operation.name)||operation.name==='pair')return combine(input,operation);
   if(operation.name==='cast_as'&&input.language!=='query')fail(operation,'cast_as requires a remote model query');
   if(input.steps.some(s=>s.name==='pivot'))fail(operation,'pivot is terminal');
@@ -275,7 +276,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   // Preserve model ownership of ordering/selection whenever it can consume the
   // complete query; post-projection transforms become ordinary SQL plan nodes.
-  if(r.language==='query'&&r.projected&&(!['order_by','top_per','truncate_per','cast_as','truncate','top','take_opt','pivot','count_distinct'].includes(operation.name)&&!(r.branches&&(['group_by','project'].includes(operation.name)||r.regroup&&operation.name==='filter'))&&!(operation.name==='project'&&r.steps.at(-1)?.name==='cast_as')||r.steps.some((s:Node)=>['truncate','top','take_opt'].includes(s.name)))){
+  if(operation.name!=='into_opt'&&r.language==='query'&&r.projected&&(!['order_by','top_per','truncate_per','cast_as','truncate','top','take_opt','pivot','count_distinct'].includes(operation.name)&&!(r.branches&&(['group_by','project'].includes(operation.name)||r.regroup&&operation.name==='filter'))&&!(operation.name==='project'&&r.steps.at(-1)?.name==='cast_as')||r.steps.some((s:Node)=>['truncate','top','take_opt'].includes(s.name)))){
    // Keep remote ordering/take inside its acquisition boundary. A local
    // successor consumes bounded rows, never a fragment of remote SQL.
    const scope=r.scope,name=materialize(r,'query projection');

@@ -25,6 +25,32 @@ function fixture(rows:SqlRow[]){
 const remote=(n:number,columns='id:a.id,rate:a.rate,phase:a.phase,active:a.active,clock:a.clock,epoch:a.epoch,n:a.n')=>`data raw=query_remote! {from(demo::Device).as!(a) |> project({${columns}}).as!(r) |> order_by(asc(r.id)) |> top(${n})};`;
 const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
 {
+ const choose=answer('if let Some(row)=raw [UseValue(ref=row.id)] else ["empty"]');
+ const ranked=remote(1,'id:a.id').replace('top(1)','top(1) |> into_opt()');
+ for(const [population,expected] of [[[],{tag:'None'}],[[sample('A')],{tag:'Some',value:{id:'A'}}]] as const){
+  const f=fixture([...population]);
+  try {
+   const checked=check(ranked+choose,f.model,{enableLocalQuery:false});
+   assert.deepEqual(resolve(checked,f.local,{},{model:f.model}).values.raw,expected);
+   assert.equal(f.trace.calls,1);
+   assert.equal(f.trace.imports,0);
+   assert.deepEqual(f.trace.sql,[]);
+   for(const invalid of [ranked.replace('top(1)','top(2)'),ranked.replace('top(1) |> ','')]){
+    assert.throws(()=>check(invalid+choose,f.model,{enableLocalQuery:false}),/into_opt requires a proven result bound <= 1/);
+   }
+  }finally{f.db.close();}
+ }
+ const f=fixture([sample('A'),sample('B')]);
+ try{
+  assert.throws(()=>f.run(ranked+choose),/exceeds published row bound/);
+  const local='type Row=Schema({id:Int}); data input:Table(Row)=table([]); data raw=query_local! {from(input) |> group_by({}) |> project({id:count()}) |> into_opt()};';
+  assert.deepEqual(f.run(local+choose).values.raw,{tag:'Some',value:{id:0}});
+  const rows='data input=table([{id:2},{id:1}]);data raw=query_local! {let r=from(input);r |> order_by(asc(r.id)) |> top(1) |> into_opt()};';
+  assert.deepEqual(f.run(rows+choose).values.raw,{tag:'Some',value:{id:1}});
+  assert.throws(()=>f.run(rows.replace('top(1) |> ','')+choose),/into_opt requires a proven result bound <= 1/);
+ }finally{f.db.close();}
+}
+{
  const f=fixture([{...sample('A'),vendor:'A'},{...sample('B'),vendor:null}]);
  try{
   assert.throws(()=>f.run(remote(2,'vendor:a.id')+answer('Table(data=raw)')),

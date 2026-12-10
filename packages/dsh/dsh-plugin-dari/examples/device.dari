@@ -16,7 +16,7 @@ data highest = query_local! {
     let projected = a |> project({cpu: a.cpu});
     projected
       |> order_by(desc(projected.cpu))
-      |> take_opt()
+      |> top(1) |> into_opt()
 };
 
 data highest_cpu = map_opt(highest, $.cpu);

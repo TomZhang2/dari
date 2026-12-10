@@ -121,7 +121,7 @@ UseValue 的 ref 只接受直接引用，不接受字面量、调用或算术；
 
 ## 行与空值
 
-query_remote! 与 query_local! 的 truncate(n) 产生 Table(S)，take_opt() 产生 Option(S)。query_remote! 的 take_opt 通过模型证明 truncate(1) 计划，再在执行边界封装可选行。必须沿用模型对排序与粒度的校验。
+query_remote! 与 query_local! 的 top(n) 和 truncate(n) 产生 Table(S)。into_opt() 将检查期已证明至多一行的表转换为 Option(S)，零行得到 None，一行得到 Some(row)。按业务排序取首行用 order_by(...) |> top(1) |> into_opt()。远端检查沿用原查询的行数证明，执行边界封装可选行。
 
 query_local! 可连续 filter、project，也可在 take 后继续处理有界表。投影结果通过 let 绑定名称引用，例如 let output = project({...}); output |> order_by(desc(output.count))。新投影通过新的 let 名称显式绑定；局部名称不泄漏到节点外，不改变其他分支的计划。紧随投影的排序仍可引用该阶段的源字段，无需将排序字段加入输出；聚合后的源字段排序须满足分组约束。每次投影或筛选建立有类型的 SQL 阶段，不把行拉回 JS 手工计算。
 
@@ -129,7 +129,7 @@ query_local! 可连续 filter、project，也可在 take 后继续处理有界�
 
 行数上界沿计划传播：映射与筛选不扩大输入上界，连接采用乘积上界，左连接计入缺行保留，无分组聚合至多一行，take 取输入上界与参数的较小值。映射、筛选和 take 保留内部排序键；分组与聚合使旧顺序失效。连续两次 order_by 明确报错，多个排序条件放在同一次调用，例如 `order_by(desc(output.rank), asc(output.name))`，按参数顺序依次破除并列；take 后的 order_by 是独立重排。SQL 的内部排序列不会交付给作者，子查询别名使用阶段编号。
 
-每个顶层 query_remote! 数据节点必须证明不超过 500 行；每个 Table 或图表输入必须证明不超过 110 行。已知输入上界时不强制重复 take。take_opt 改变容器类型，不能继续应用表算子。group_by 产生待投影的分组契约，只接受 project 消费；重复分组会给出分组诊断，不伪装成投影位置错误。
+每个顶层 query_remote! 数据节点必须证明不超过 500 行；每个 Table 或图表输入必须证明不超过 110 行。已知输入上界时不强制重复 take。into_opt 改变容器类型，不能继续应用表算子。group_by 产生待投影的分组契约，只接受 project 消费；重复分组会给出分组诊断，不伪装成投影位置错误。
 
 远端明细或聚合投影后可以接 `top_per`。取每台设备最新采样时，先过滤无效采样，投影设备标识、采样时间、业务排序键和所需值，再按设备分区、采样时间降序取一条，最后全局排序和限行。例如投影包含设备 ID、日期和度量的日聚合后，使用 `daily |> top_per({device: daily.device_id}, desc(daily.rate), asc(daily.day), 1) |> order_by(desc(daily.rate), asc(daily.device_id)) |> top(5)`。分区键和排序键引用当前投影的列。分区内的条数限制作用于每个分区，末尾的全局排序和取数限制远端返回行数。
 
@@ -263,7 +263,7 @@ LineChart / AreaChart 从字段类型推导横轴：三种时刻类型为连续�
 | group_by | Table(S)，分组键有效 | 分组计划，由 project 定义聚合结果 |
 | order_by | 字段具有比较能力 | 保留 Schema 和上界，建立排序契约 |
 | truncate(n) | 已有排序或至多一行，n 为 1..500 | Table(S)，上界为原上界与 n 的较小值 |
-| take_opt() | 已有排序或至多一行 | Option(S)，至多一行 |
+| into_opt() | 已证明至多一行 | Option(S)，至多一行 |
 | map_opt | Option(S)，有效的 $.field | Option(T)，嵌套可空性归一化 |
 
 filter 中的 is_some 只产生谓词，不隐式改变字段类型。需要非空字段时在 project 中使用 deny_none，确保类型收窄对应明确的行过滤。时间转换保留可空性；业务 newtype 的计算规则独立于物理存储类型。排序和上界可随 data 结果继续传递，节点结果按需求值并在一次 resolve 内缓存。

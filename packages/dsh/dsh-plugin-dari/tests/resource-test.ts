@@ -17,7 +17,7 @@ try {
  assert.deepEqual(tools.map(t=>t.name).sort(),['report_extract_dari','move_entry','remove_file','dari_vocab','dari_kg_discover','dari_kg_routes','dari_kg_info','dari_check','dari_submit','dari_renew_context'].sort());
  const aligned=await call('dari_vocab',{query:'告警'});assert.equal(aligned.answer,'词汇参考');assert.deepEqual(asks,['告警']);
  await assert.rejects(call('dari_vocab',{query:' '}),/需要一个问题/);
- const ids=['help::RULES','help::WORK_METHODS','ops::pivot','ops::take_opt','figures::Table','figures::LineChart'];
+ const ids=['help::RULES','help::WORK_METHODS','ops::pivot','ops::into_opt','figures::Table','figures::LineChart'];
  const {data}=await call('dari_kg_info',{ids:[...ids,'help/remote/grouping','help/operators/pivot',
   'help/figures/LineChart','help::LOCAL','ops::join','help/../x']});
  assert.deepEqual(data.manuals.map(({id}: {id:string})=>id),

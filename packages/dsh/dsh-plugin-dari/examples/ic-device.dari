@@ -12,8 +12,8 @@ data readings = query_remote! {
 
 data highest = query_local! {
     let a = from(readings);
-    let output = project({cpu:a.cpu});
-    output |> order_by(desc(output.cpu)) |> take_opt()
+    let output = a |> project({cpu:a.cpu});
+    output |> order_by(desc(output.cpu)) |> top(1) |> into_opt()
 };
 
 data highest_cpu = map_opt(highest, $.cpu);

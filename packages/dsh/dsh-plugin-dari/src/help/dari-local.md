@@ -9,7 +9,7 @@ data top = query_local! {
 };
 ```
 
-可组合 filter、group_by、project、order_by、top、truncate、take_opt、distinct()。投影前的筛选针对源数据；投影后的筛选针对已聚合或已映射的结果，编译器保留这个顺序。新投影结果用新的 let 名称绑定。紧随投影的排序也可引用该阶段未输出的源字段。group_by 后必须 project 消费分组，分组投影使用 `count`、`sum`、`avg`、`min` 或 `max`。
+可组合 filter、group_by、project、order_by、top、truncate、into_opt、distinct()。投影前的筛选针对源数据；投影后的筛选针对已聚合或已映射的结果，编译器保留这个顺序。新投影结果用新的 let 名称绑定。紧随投影的排序也可引用该阶段未输出的源字段。group_by 后必须 project 消费分组，分组投影使用 `count`、`sum`、`avg`、`min` 或 `max`。
 
 局部计划绑定不可变：`let g = r |> group_by({category: r.category});` 后，从 `g |> project({category: g.category, n: count()})` 消费分组结果。全表计数直接使用 `r |> project({n: count()})`。
 

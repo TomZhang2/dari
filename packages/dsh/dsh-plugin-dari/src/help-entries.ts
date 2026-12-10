@@ -53,7 +53,7 @@ export const operatorGroups: ReadonlyArray<{
   {
     title: "空值与标量", chapter: "NULL_BOUNDS",
     entries: [
-      ["take_opt","在原查询内写 `有序结果 |> take_opt()`，返回 `Option(Schema)`。已证明至多一行时可省略排序。远端用 `order_by(...) |> take_opt()` 取首行。"],
+      ["into_opt","将已证明至多一行的表转为 `Option(Schema)`。按业务排序取首行用 `order_by(...) |> top(1) |> into_opt()`，整表聚合可直接接 `into_opt()`。远端用法无需启用本地查询。"],
       ["map_opt","`map_opt(optional_row, $.field)` 从可选单行取可选字段。"],
       ["deny_none","`project({key: deny_none(row.key)})` 排除空值行并输出非空列。可选关系或复合维度也可显式选择 `deny_none`。"],
       ["allow_none","对可选关系或复合分组维度，保留未匹配的输入。"],

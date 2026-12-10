@@ -13,21 +13,25 @@ type Points=ReturnType<typeof knowledgePoints>;
 type Point=Points extends Map<string,infer P>?P:never;
 type Property={name:string;field:string;dimensions:string[];measures:string[];counters:string[];types:string[]};
 type Candidate={entity:string;dataset:string;subject:string;property:Property;words:string[]};
-type DiscoveryIndex={points:Points;entities:Map<string,string[]>;properties:Candidate[];values:Point[]};
+type DiscoveryIndex={points:Points;entities:Map<string,string[]>;datasetsByEntity:Map<string,Set<string>>;properties:Candidate[];values:Point[]};
 const cache=new WeakMap<SemanticGraph,DiscoveryIndex>();
 function discoveryIndex(graph:SemanticGraph):DiscoveryIndex {
   const cached=cache.get(graph);if(cached)return cached;
   const points=knowledgePoints(graph),entities=new Map<string,string[]>(),properties:Candidate[]=[];
+  const datasetsByEntity=new Map<string,Set<string>>();
   for(const p of points.values())if(p.kind==='Entity')entities.set(p.id,p.words);
   for(const [name,dataset] of Object.entries(graph.datasets)){
-    if(!Array.isArray(dataset.subjects)||!Array.isArray(dataset.props))continue;
+    if(!Array.isArray(dataset.subjects))continue;
     const datasetId=semanticId('datasets/'+encodePart(name));
     for(const subject of dataset.subjects){
       if(!record(subject)||typeof subject.entity!=='string'||typeof subject.field!=='string')throw new Error('Invalid conceptual subject in '+datasetId);
       const entity=semanticId(subject.entity),subjectField=semanticId(subject.field);
       if(!entities.has(entity)||!points.has(subjectField))throw new Error('Unresolved conceptual subject in '+datasetId);
       entities.set(entity,unique([...entities.get(entity)!,...(points.get(datasetId)?.names??[])]));
-      for(const raw of dataset.props){
+      let datasets=datasetsByEntity.get(entity);
+      if(!datasets)datasetsByEntity.set(entity,datasets=new Set());
+      datasets.add(datasetId);
+      for(const raw of Array.isArray(dataset.props)?dataset.props:[]){
         if(!record(raw)||typeof raw.name!=='string'||typeof raw.field!=='string'||['dimensions','measures','counters','types'].some(k=>!Array.isArray(raw[k])||raw[k].some((s:unknown)=>typeof s!=='string')))throw new Error('Invalid conceptual property in '+datasetId);
         const property:Property={name:raw.name,field:semanticId(raw.field),dimensions:raw.dimensions.map(semanticId),measures:raw.measures.map(semanticId),counters:raw.counters.map(semanticId),types:raw.types};
         const refs=[property.field,...property.dimensions,...property.measures,...property.counters];
@@ -36,7 +40,7 @@ function discoveryIndex(graph:SemanticGraph):DiscoveryIndex {
       }
     }
   }
-  const result={points,entities,properties,values:[...points.values()].filter(p=>p.kind==='Value')};cache.set(graph,result);return result;
+  const result={points,entities,datasetsByEntity,properties,values:[...points.values()].filter(p=>p.kind==='Value')};cache.set(graph,result);return result;
 }
 function terms(raw:unknown,key:string,optional=false):string[]{
   if(raw===undefined&&optional)return [];
@@ -51,7 +55,7 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   const abstractDatasetUnions=[...graph.abstractDatasetUnions?.values()??[]].filter(union=>
     [union.id,...union.names].some(name=>normalizeLexical(name)===normalizeLexical(args.entity as string))
   ).map(union=>({...union,datasets:union.datasets.map(id=>'datasets/'+encodePart(id))}));
-  if(!props.length&&!values.length&&!abstractDatasetUnions.length)throw new Error('provide at least one member or value term');
+  const summaryOnly=!props.length&&!values.length;
   const index=discoveryIndex(graph),matchedEntities=new Map<string,{q:string;score:number}[]>();
   const unmatched:{entity:string[];member:string[];value:string[]}={entity:[],member:[],value:[]};
   let classificationMatches: {candidate:Candidate; dimension:string; value:Point}[]=[];
@@ -83,7 +87,7 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
     :matchedEntities.has(p.entity));
   const selected=new Map<Candidate,{props:string[];values:{q:string;id:string;type:string;facts:Record<string,any>}[]}>();
   const select=(p:Candidate)=>{let match=selected.get(p);if(!match)selected.set(p,match={props:[],values:[]});return match;};
-  for(const {candidate} of classificationMatches)select(candidate);
+  if(!summaryOnly)for(const {candidate} of classificationMatches)select(candidate);
   for(const q of props){
     const query=lexicalQuery(q),hits=candidates.map(p=>({p,score:matchLexical(query,fields(p.words)).score})).filter(h=>h.score>0).sort((a,b)=>b.score-a.score||compare(a.p.entity+'/'+a.p.dataset+'/'+a.p.property.name,b.p.entity+'/'+b.p.dataset+'/'+b.p.property.name));
     if(!hits.length)unmatched.member.push(q);
@@ -106,7 +110,10 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
       return {id,type,kind:id.includes('/dimensions/')?'dimension':'measure'};
     })
   })).sort((a,b)=>compare(a.entity+'/'+a.dataset+'/'+a.name,b.entity+'/'+b.dataset+'/'+b.name));
-  return {abstractDatasetUnions,entities:[...matchedEntities].map(([id,matched])=>({id,matched})),results,unmatched};
+  const datasets=summaryOnly&&!abstractDatasetUnions.length
+    ? unique([...matchedEntities.keys()].flatMap(id=>[...index.datasetsByEntity.get(id)??[]])).sort(compare)
+    : [];
+  return {abstractDatasetUnions,entities:[...matchedEntities].map(([id,matched])=>({id,matched})),datasets,results,unmatched};
 }
 
 export function discoverConcepts(graph:SemanticGraph,args:Record<string,unknown>){
@@ -170,6 +177,22 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
     lines.push('## '+union.id+' · AbstractDatasetUnion'+(union.rowType?'('+union.rowType+')':''),'',
       ...union.datasets.map(id=>'- `'+(value.contracts?.[id]?.dataset??id)+'`'),'');
   }
+  const detailedDatasets=new Set(value.data.queries.flatMap(query=>query.results.map(result=>result.dataset)));
+  const summaryDatasets=unique(value.data.queries.flatMap(query=>query.datasets))
+    .filter(id=>!detailedDatasets.has(id));
+  if(summaryDatasets.length){
+    lines.push('## 匹配的数据集','');
+    for(const id of summaryDatasets){
+      const contract=value.contracts?.[id];
+      const name=contract?.dataset??id;
+      lines.push('- `'+name+'`'+(contract?.rowType?' · Dataset('+contract.rowType+')':''));
+    }
+    lines.push('');
+  }
+  const summaryEntities=unique(value.data.queries
+    .filter(query=>!query.datasets.length&&!query.results.length&&!query.abstractDatasetUnions.length)
+    .flatMap(query=>query.entities.map(entity=>entity.id))).filter(id=>!groups.has(id));
+  if(summaryEntities.length)lines.push('## 匹配的实体','',...summaryEntities.map(id=>'- `'+id+'`'),'');
   for(const [entity,datasets] of [...groups].sort(([a],[b])=>compare(a,b))){
     lines.push('# '+entity,'');
     for(const [dataset,entries] of [...datasets].sort(([a],[b])=>compare(a,b))){
@@ -187,9 +210,6 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
       lines.push('');
     }
   }
-  for(const result of value.data.queries){
-    for(const [kind,words] of Object.entries(result.unmatched))if(words.length)lines.push(result.query.entity+' · '+kind+' 无命中: '+words.join(', '));
-  }
-  if(!groups.size&&!unions.size)lines.push('未找到符合条件的属性映射。');
+  if(!groups.size&&!unions.size&&!summaryDatasets.length&&!summaryEntities.length)lines.push('未找到匹配项。');
   return [{type:'text' as const,text:lines.join('\n').trim()}];
 }

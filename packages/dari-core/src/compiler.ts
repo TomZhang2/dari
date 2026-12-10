@@ -18,7 +18,7 @@ import {primaryCodecs} from './primary-codecs.ts';
 import type {HostPort} from './host.ts';
 export const editorFunctions=[
  'from','cast_as','project','filter','group_by','group_by_identity','order_by','asc','desc',
- 'top','truncate','take_opt','connect','exists','pair','join','left_join','semi_join','anti_join',
+ 'top','truncate','into_opt','connect','exists','pair','join','left_join','semi_join','anti_join',
  'union','union_all','intersect','except','distinct','top_per','truncate_per','pivot','include_empty',
  'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','unwrap_or!',
  'deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference',
@@ -630,7 +630,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(n.name==='map_opt'){
     if(n.args.length!==2||n.args[1].k!=='projection')err(n,'map_opt requires an optional row and $.field');
     const input=infer(n.args[0],env,aggregate,groupKeys),projection=n.args[1];
-    if(input.kind!=='option'||input.inner?.kind!=='schema')err(n,'map_opt requires Option(Schema); got '+show(input),{code:'optional-row',reason:'map_opt 消费可选的单行结果，不消费表或普通标量',suggestion:'若业务只需要一行，在原 query_remote! 中按业务顺序使用 take_opt()，再用 $.field 选择字段。若需要多行，保留表并按所需粒度在远端投影'});
+    if(input.kind!=='option'||input.inner?.kind!=='schema')err(n,'map_opt requires Option(Schema); got '+show(input),{code:'optional-row',reason:'map_opt 消费可选的单行结果，不消费表或普通标量',suggestion:'若业务只需要一行，在原查询中按业务顺序使用 order_by(...) |> top(1) |> into_opt()，再用 $.field 选择字段。若需要多行，保留表并按所需粒度在远端投影'});
     const field=checkedProjection(projection,input.inner!);
     return n.resolvedType=optional(field);
    }
@@ -680,13 +680,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     reason:'pivot 消费远端计划中已投影的行。',
     suggestion:'在 query_remote! 内写 rows |> pivot({...})。用 dari_kg_info 点读 ops::pivot 查看完整参数。'
    });
-   if(['take_opt','truncate','top','filter','project','order_by','group_by','group_by_identity','distinct','from','join','left_join','semi_join','anti_join','union','union_all','intersect','except'].includes(n.name)){
+   if(['into_opt','take_opt','truncate','top','filter','project','order_by','group_by','group_by_identity','distinct','from','join','left_join','semi_join','anti_join','union','union_all','intersect','except'].includes(n.name)){
     const input=n.args[0],name=input?(input.end!==undefined?source.slice(input.sourceStart??input.at,input.end):expressionHint(input)??'prepared'):'prepared';
-    if(n.name==='take_opt'&&input){
+    const optionalRowOperator=['into_opt','take_opt'].includes(n.name);
+    if(optionalRowOperator&&input){
      const t=infer(input,env,aggregate,groupKeys);
-     if(t.kind==='option'&&t.inner?.kind==='schema')err(n,'take_opt input is already an optional row',{code:'plan-operator-context',reason:name+': '+show(t)+' 已经是可选单行结果，无需再次取首行',suggestion:'直接引用 '+name+'；读取列用 map_opt('+name+', $.field)，或在 tree! 中用 if let Some(row) 解构'});
+     if(t.kind==='option'&&t.inner?.kind==='schema')err(n,n.name+' input is already an optional row',{code:'plan-operator-context',reason:name+': '+show(t)+' 已经是可选单行结果，无需再次取首行',suggestion:'直接引用 '+name+'；读取列用 map_opt('+name+', $.field)，或在 tree! 中用 if let Some(row) 解构'});
     }
-    err(n,n.name+' requires a query pipeline context',{code:'plan-operator-context',reason:n.name+' 是关系计划算子，不是顶层标量函数',suggestion:n.name==='take_opt'&&options.enableLocalQuery===false?'在支持 take_opt() 的原远端查询内按业务口径取单行。整体聚合可直接保留单行表，远端合并或重新分组后可排序并用 top(1)。':n.name==='take_opt'?'表结果写为 query_local! { let rows = from('+name+'); rows |> take_opt() }；若输入可能多于一行，先按任务口径 order_by，再 take_opt()':'在 query_local! 或 query_remote! 内按相应算子契约组合计划；顶层数据先通过 from(data) 引入，例如 query_local! { let rows = from(prepared); rows |> project({value:rows.value}) }'});
+    err(n,n.name+' requires a query pipeline context',{code:'plan-operator-context',reason:n.name+' 是关系计划算子，不是顶层标量函数',suggestion:optionalRowOperator&&input&&options.enableLocalQuery!==false?'已有至多一行证明的表可写为 query_local! { from('+name+') |> into_opt() }。若要从多行中选首行，先按业务口径 order_by(...) |> top(1)。':optionalRowOperator?'在原查询的末尾对已证明至多一行的表使用 into_opt()。若要从多行中选首行，先按业务口径 order_by(...) |> top(1)。':'在 query_local! 或 query_remote! 内按相应算子契约组合计划；顶层数据先通过 from(data) 引入，例如 query_local! { let rows = from(prepared); rows |> project({value:rows.value}) }'});
    }
    err(n,'Unknown built-in '+n.name+'; arbitrary function execution is unavailable');
   }
@@ -807,10 +808,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return node('group',input,{...input.result,maxRows,container:'grouped',ordering:[]},{keys});
    },
    project(input,step){
-    if(input.result.container==='option')err(step,'project requires Table(Schema), got Option(Schema)',{code:'table-required',reason:'take_opt() 已将表变为可选单行，不能再作为多行关系计划处理',suggestion:'若还需表处理，保留 truncate(n) 的 Table 结果；若要展示可选单行，使用 map_opt 或 tree! 中的 if let Some'});
+    if(input.result.container==='option')err(step,'project requires Table(Schema), got Option(Schema)',{code:'table-required',reason:'当前结果是可选单行',suggestion:'若还需表处理，保留 top(n) 的 Table 结果。若要展示可选单行，使用 map_opt 或 tree! 中的 if let Some'});
     if(step.args.length!==1)err(step,'project requires one expression');
     const expression=step.args[0],group=input.kind==='group'?input:undefined;
-    const grouped=!!group||hasAggregate(expression)||expression.k==='object'&&expression.fields.some((f:Node)=>hasAggregate(f.value));
+    const aggregate=hasAggregate(expression)||expression.k==='object'&&expression.fields.some((f:Node)=>hasAggregate(f.value));
+    const grouped=!!group||aggregate;
+    if(group?.keys?.length===0&&!aggregate)err(step,'group_by({}) requires an aggregate projection');
     const groupKeys=new Set<string>((group?.keys??[]).map(k=>key(k)!));
     const schema=expression.k==='object'?{kind:'schema',fields:Object.fromEntries(settle(fieldsOf(expression),(f:Node)=>{
      const wrapped=f.value.k==='call'&&['deny_none','not_none'].includes(f.value.name);
@@ -829,7 +832,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     for(const [name,t]of Object.entries(schema.fields!))if(!['scalar','nominal'].includes(present(t).kind)||present(t).name==='None')err(step,'Table field '+name+' needs a known logical scalar type');
     if(grouped)warnRemoteSample(input,step,fields);
     if(grouped&&!group&&fields.length===1)requireRemoteSum(input,fields[0],schema.fields![fields[0].name]);
-    return node('project',input,{element:schema,container:'table',maxRows:grouped&&!group?1:input.result.maxRows,ordering:grouped?[]:input.result.ordering},{fields,aggregate:grouped,scope:{out:schema},refs:Object.fromEntries(Object.keys(schema.fields!).map(k=>['out.'+k,k]))});
+    return node('project',input,{element:schema,container:'table',maxRows:aggregate&&!group?.keys?.length?1:input.result.maxRows,ordering:grouped?[]:input.result.ordering},{fields,aggregate:grouped,scope:{out:schema},refs:Object.fromEntries(Object.keys(schema.fields!).map(k=>['out.'+k,k]))});
    },
    order_by(input,step){
     table(input,step);if(input.kind==='order')err(step,'Repeated order_by; combine ordering terms in one order_by');
@@ -845,13 +848,18 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    },
    truncate(input,step){return take(input,step,false);},
    top(input,step){return take(input,step,false);},
+   into_opt(input,step){
+    table(input,step);
+    requireOptionalRowBound(step,input.result.maxRows);
+    return {...input,result:{...input.result,container:'option'}};
+   },
    take_opt(input,step){return take(input,step,true);}
   };
   function take(input:Plan,step:Node,opt:boolean):Plan{
    table(input,step);let count=1;
    if(opt){if(step.args.length)err(step,'take_opt accepts no arguments');}
    else {const n=step.args[0];if(step.args.length!==1||n.k!=='literal'||!Number.isInteger(n.value)||n.value<1||n.value>MAX_RESULT_ROWS)err(step,'truncate requires a static integer 1..'+MAX_RESULT_ROWS);count=n.value;}
-   if(!input.result.ordering.length&&(input.result.maxRows===undefined||input.result.maxRows>1))err(step,(opt?'take_opt':'take')+' on multiple rows requires order_by',{code:'ordering-required',reason:'多行输入没有已证明的顺序，直接取前 N 行不能确定业务口径',suggestion:'按任务口径为当前具名计划选择排序字段，先 order_by 再 '+(opt?'take_opt()':'truncate(n)')+'；已有至多一行证明的输入无需排序'});
+   if(!input.result.ordering.length&&(input.result.maxRows===undefined||input.result.maxRows>1))err(step,(opt?'take_opt':'take')+' on multiple rows requires order_by',{code:'ordering-required',reason:'多行输入没有已证明的顺序，直接取前 N 行不能确定业务口径',suggestion:'按任务口径为当前具名计划选择排序字段，先 order_by 再 '+(opt?'top(1) |> into_opt()':step.name+'(n)')+'；已有至多一行证明的输入无需排序'});
    if(step.name==='top')warnRemoteSample(input,step);
    return node('take',input,{...input.result,container:opt?'option':'table',maxRows:Math.min(input.result.maxRows??count,count)},{count,withTotal:step.name==='truncate'});
   }
@@ -864,6 +872,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const localCalendar=(value:Node):void=>{if(value.calendarFunction)err(value,'Calendar range preparation belongs in a top-level data/do node; pass its scalar endpoints into query_local!/query_remote!');for(const item of Object.values(value)){if(Array.isArray(item)){for(const child of item)if(child&&typeof child==='object'&&'k'in child)localCalendar(child);}else if(item&&typeof item==='object'&&'k'in item)localCalendar(item as Node);}};
   localCalendar(n);
   return plan;
+ }
+ function requireOptionalRowBound(step:Node,maxRows:number|undefined):void{
+  if(step.args.length)err(step,'into_opt accepts no arguments');
+  if(maxRows===undefined||maxRows>1)err(step,'into_opt requires a proven result bound <= 1',{
+   code:'optional-row-bound',end:step.end,
+   reason:maxRows===undefined?'输入表尚未证明行数上界':'输入表的行数上界为 '+maxRows,
+   suggestion:'若要按业务排序选一行，先用 order_by(...) |> top(1)。若要汇总完整输入，可用空键分组和聚合投影。'
+  });
  }
  function hasAggregate(n:Node):boolean{return n.k==='unary'&&hasAggregate(n.value)||n.k==='call'&&(['count','sum','avg','min','max'].includes(n.name)||n.args.some(hasAggregate))||n.k==='binary'&&(hasAggregate(n.left)||hasAggregate(n.right));}
  function checkGrouped(n:Node,inside:boolean,keys:Set<string>){if(n.k==='unary')checkGrouped(n.value,inside,keys);if(n.k==='ref'&&!inside&&!keys.has(n.path.join('.'))&&!keys.has(n.path[0]))err(n,'Ungrouped column '+expressionHint(n),{code:'ungrouped-column',reason:'聚合投影中的普通字段必须是当前输入的分组键；let 绑定的计划不会修改原始输入',suggestion:'若已定义 let g = rows |> group_by({...})，从 g |> project({...}) 继续，并通过 g 引用分组键；否则先按业务口径声明 group_by，或仅投影聚合值'});if(n.k==='call'){const agg=['count','sum','avg','min','max'].includes(n.name);if(inside&&agg)err(n,'Nested aggregates are unsupported');for(const a of n.args)checkGrouped(a,inside||agg,keys);}if(n.k==='binary'){checkGrouped(n.left,inside,keys);checkGrouped(n.right,inside,keys);}}
@@ -1880,7 +1896,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    plan=select(d.value);t={kind:plan.result.container==='option'?'option':'table',inner:plan.result.element};kind='select';}
   else if(d.value.k==='query'){
    if(!model)err(d,'query requires a model type/transform adapter');
-   const intent=modelQuery(d.value,parameters);
+   const lastStep=d.value.steps.at(-1);
+   const conversion=lastStep?.name==='into_opt'?lastStep:undefined;
+   if(conversion?.args.length)err(conversion,'into_opt accepts no arguments');
+   const query=conversion?{...d.value,steps:d.value.steps.slice(0,-1)}:d.value;
+   const intent=modelQuery(query,parameters);
    const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
    const expectedProof=proofTarget(intent,model!.contractId,encoded);
    let shape!:CheckedIntent;try{shape=model!.check_type(intent,encoded);}catch(error){throw modelFailure(error,intent,d.value);}
@@ -1978,8 +1998,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(counted&&!shape.hasTotal)err(d.value.steps.at(-1),'truncate requires model support for an exact total; use top for a ranked result');
    const take=intent.steps.find(s=>s.kind==='take'||s.kind==='take_opt');
    if(take?.kind==='take_opt'&&(shape.maxRows===undefined||shape.maxRows>1))err(d,'Model result bound exceeds the authored take_opt');
-   const expectedContainer=d.value.steps.at(-1)?.name==='take_opt'?'option':'table';
+   const expectedContainer=query.steps.at(-1)?.name==='take_opt'?'option':'table';
    if(shape.container!==expectedContainer)err(d,'Model result container does not match the authored query');
+   if(conversion){
+    if(shape.container!=='table'||shape.pivot)err(conversion,'into_opt requires Table(Schema)');
+    requireOptionalRowBound(conversion,shape.maxRows);
+   }
    if(take?.kind==='take'&&(shape.maxRows===undefined||shape.maxRows>take.count))err(d,'Model result bound exceeds the authored limit('+take.count+')');
    if(shape.element.kind!=='schema'||shape.maxRows!==undefined&&(!Number.isInteger(shape.maxRows)||shape.maxRows<0))err(d,'Model query must publish a record Schema and valid result bound');
    for(const t of Object.values(shape.element.fields!)){const base=present(t);if(!['scalar','nominal'].includes(base.kind))err(d,'Model columns must be logical scalars');}
@@ -2013,10 +2037,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(intent.steps.some(s=>s.kind==='order_by')){let key='_dari_remote_order';while(Object.hasOwn(shape.element.fields!,key))key+='_';modelOrdering=[{key,direction:'asc'}];}
    const axes=shape.pivot;
    const fields=shape.element.fields!;
-   t=axes?{kind:'pivot',inner:shape.element,fields:{index:fields[axes.index],key:fields[axes.columns],value:fields[axes.values]}}:{kind:shape.container,inner:shape.element};
+   t=axes?{kind:'pivot',inner:shape.element,fields:{index:fields[axes.index],key:fields[axes.columns],value:fields[axes.values]}}:{kind:conversion?'option':shape.container,inner:shape.element};
    kind='model';modelShape=shape;
-   const lastStep=d.value.steps.at(-1);
-   remoteInputs.set(d.name,{intent,take:counted?countedStep:undefined,top:lastStep?.name==='top'?lastStep:undefined});
+   const selection=query.steps.at(-1);
+   remoteInputs.set(d.name,{intent,take:counted?countedStep:undefined,top:selection?.name==='top'?selection:undefined});
   }
   else if(d.value.k==='tree'){t=tree(d.value.root);kind='tree';}
   else t=infer(d.value);

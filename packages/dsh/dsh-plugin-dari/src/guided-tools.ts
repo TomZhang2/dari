@@ -173,8 +173,11 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
             ...(section==='dimensions'?{dimension:id}:{measure:id})});
         }
       }
-      for(const query of data.queries)for(const union of query.abstractDatasetUnions)for(const id of union.datasets){
-        points.set(id,{id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))});
+      for(const query of data.queries){
+        const datasets=[...query.datasets,...query.abstractDatasetUnions.flatMap(union=>union.datasets)];
+        for(const id of datasets){
+          points.set(id,{id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))});
+        }
       }
       const contracts=infoContracts&&points.size?await infoContracts([...points.values()],exec):{};
       return {ok:true,model:entry.modelHash,data,contracts,clocks};
@@ -216,7 +219,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
   const fixed: ToolDefinition[] = [
     {
       name: 'dari_kg_discover',
-      description: 'Find Dataset, Dimension, Measure and Value Type using fuzzy entity, member and named value terms. Use only verbatim ASCII English vocabulary returned by dari_vocab. Use a member or value term to find properties. A matching AbstractDatasetUnion lists its members. Dataset results can show row types and virtual subsets. Copy IDs from the results verbatim into dari_kg_info.',
+      description: 'Find Dataset, Dimension, Measure and Value Type using fuzzy entity, member and named value terms. Use only verbatim ASCII English vocabulary returned by dari_vocab. An entity term alone returns a summary. Add member or value terms to find properties. A matching AbstractDatasetUnion lists its members. Dataset results can show row types and virtual subsets. Copy IDs from the results verbatim into dari_kg_info.',
       parameters:{type:'object',properties:{queries:{type:'array',minItems:1,maxItems:12,items:{type:'object',properties:{entity:{type:'string',minLength:1,maxLength:200},member:{type:'array',maxItems:12,items:{type:'string',minLength:1,maxLength:200}},value:{type:'array',maxItems:12,items:{type:'string',minLength:1,maxLength:200}}},required:['entity'],additionalProperties:false}}},required:['queries'],additionalProperties:false},
       output:{schema:OBJECT_OUTPUT,render:renderConcepts},
       async execute(raw,exec){return method('discover',check(raw,['queries']),exec);},

@@ -341,7 +341,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   // Projection parameters precede parameters in nested source SQL.
   let text='SELECT '+columns.join(', ')+' FROM ('+planSql(input,args)+') AS '+quote(alias);
   if(plan.kind==='filter')text+=' WHERE '+expr(plan.predicate!,input);
-  if(group)text+=' GROUP BY '+group.keys!.map(k=>expr(k,input)).join(', ');
+  if(group?.keys?.length)text+=' GROUP BY '+group.keys.map(k=>expr(k,input)).join(', ');
   const required=(fields??[]).filter(f=>f.value.k==='call'&&f.value.name==='not_none');
   if(required.length)text='SELECT * FROM ('+text+') AS '+quote('nonnull_'+plan.id)+' WHERE '+required.map(f=>quote(f.name)+' IS NOT NULL').join(' AND ');
   text+=order();

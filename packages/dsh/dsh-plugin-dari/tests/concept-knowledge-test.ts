@@ -29,7 +29,22 @@ assert.deepEqual(discoverOne(graph,{entity:'Device',member:['count']}).results[0
 assert.equal(discoverOne(graph,{entity:'Ssid',member:[],value:['Critical']}).results.length,0);
 assert.deepEqual(discoverOne(graph,{entity:'missing',member:['cpu']}).unmatched.entity,['missing']);
 assert.throws(()=>discoverOne(graph,{entity:[],member:['cpu']}),/entity/);
-assert.throws(()=>discoverOne(graph,{entity:'Device',member:[],value:[]}),/provide/);
+const summary=discoverOne(graph,{entity:'devcie',member:[],value:[]});
+assert.deepEqual(summary.datasets,['datasets/device']);
+assert.deepEqual(summary.results,[]);
+const mixed=discoverConcepts(graph,{queries:[
+  {entity:'unmatchable'}, {entity:'Device'}, {entity:'Ssid',member:['cpu','no_such_member']},
+]});
+assert.deepEqual(mixed.queries[0].datasets,[]);
+assert.deepEqual(mixed.queries[1].datasets,['datasets/device']);
+assert.equal(mixed.queries[2].results[0].entity,'entities/Ssid');
+const summaryText=renderConcepts({}, {data:mixed,contracts:{
+  'datasets/device':{dataset:'test::DEVICE',rowType:'test::Device'},
+}})[0].text;
+assert.match(summaryText,/`test::DEVICE` · Dataset\(test::Device\)/);
+assert.match(summaryText,/datasets\/ssid\/measures\/cpu_mean/);
+assert.doesNotMatch(summaryText,/unmatchable|no_such_member|cpu_raw/);
+assert.equal(renderConcepts({}, {data:{queries:[mixed.queries[0]]}})[0].text,'未找到匹配项。');
 assert.throws(()=>discoverOne(graph,{entity:'Device',member:['cpu'],scope:['datasets']}),/accepts/);
 assert.throws(()=>discoverOne(graph,{entity:'Device',member:['cpu'],value:null}),/value/);
 assert.match(renderConcepts({}, {data:{queries:[combined]}})[0].text,/- measure datasets\/device\/measures\/cpu_mean: /);
