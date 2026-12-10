@@ -19,14 +19,18 @@ assert.equal(JSON.stringify(graph),original);
 assert.deepEqual(domainSummary(graph,'demo'),summary);
 const calls: unknown[] = [];
 const stub = (name:string):ToolDefinition => ({name,description:'stub',parameters:{type:'object'},output:{schema:{},render(){return [];}},async execute(args){calls.push(args);return args;}});
-const knowledge = {ensureWorkspace(){return {settings:{domain:'demo'}} as WorkspaceEntry;},async ensureIndex(){return {knowledge:graph};}} as unknown as Knowledge;
+const knowledge = {ensureWorkspace(){return {modelHash:'demo-test',settings:{domain:'demo'}} as WorkspaceEntry;},async ensureIndex(){return {knowledge:graph};}} as unknown as Knowledge;
 const tools=guidedTools(['report_extract_dari','move_entry','remove_file','dari_vocab','dari_check','dari_submit','dari_renew_context'].map(stub),knowledge,createManuals(false));
 const call=async(name:string,args:object)=>tools.find(t=>t.name===name)!.execute(args as never,{});
 assert.deepEqual(tools.map(t=>t.name).sort(),['report_extract_dari','move_entry','remove_file','dari_vocab','dari_check','dari_submit','dari_renew_context','dari_kg_discover','dari_kg_routes','dari_kg_info'].sort());
-const routes=guidedTools([],knowledge,createManuals(false),async points=>infoContracts({
+const toolsWithContracts=guidedTools([],knowledge,createManuals(false),async points=>infoContracts({
  datasets:{'demo::D':{id:'d',symbol:'demo::D',rowType:'demo::DRow',kind:'dataset',members:{}}},
  contractId:'routes-test',implementationId:'routes-test',check_type(){throw Error('unused');}
-},points)).find(tool=>tool.name==='dari_kg_routes')!;
+},points));
+const routes=toolsWithContracts.find(tool=>tool.name==='dari_kg_routes')!;
+const boundInfo=toolsWithContracts.find(tool=>tool.name==='dari_kg_info')!;
+const ordinaryDataset=await boundInfo.execute({ids:['demo::D']} as never,{});
+assert.deepEqual(ordinaryDataset,JSON.parse(JSON.stringify(ordinaryDataset)));
 const route=(from:string,to:string,via?:string[])=>routes.execute({from,to,...(via?{via}:{})} as never,{});
 const routeValue=await route('demo::D','demo::D',['demo::D']);
 assert.match(routes.output.render({} as never,routeValue as never)[0].text!,/demo::D → demo::D/);

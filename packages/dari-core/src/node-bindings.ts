@@ -1,6 +1,13 @@
 import {Fault,type Node} from './syntax.ts';
 import {findDataset,type ModelCheckPort as ModelPort,type DatasetSymbol,type RelationSymbol} from './model.ts';
 
+export function relationForEndpoints(model:ModelPort, relation:RelationSymbol, from:string, to:string):RelationSymbol|undefined {
+ if(relation.from===from&&relation.to===to)return relation;
+ const inherited=model.inheritedRelations?.find(candidate=>
+  candidate.inherited_from===relation.symbol&&candidate.from===from&&candidate.to===to);
+ return inherited&&{...inherited,symbol:relation.symbol,wireSymbol:inherited.symbol};
+}
+
 export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbol,dataset:DatasetSymbol,endpoint?:string):string|undefined {
  const subset=model.virtualSubDatasets?.get(dataset.id);
  if(!subset||(endpoint?subset.parent!==endpoint:![relation.from,relation.to].includes(subset.parent)))return;
@@ -90,8 +97,9 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
    const source=datasets.get(current);
    if(!source)fail(step,'connect requires a current model node before projection');
    if(relation!.from===relation!.to)fail(step,'Self Relation requires connect(Relation, from_node, to_node); declare each endpoint with from(Dataset), in the Relation’s published from/to order');
-   const forward=relation!.from===source!.id;
-   if (!forward && relation!.to !== source!.id) {
+   const forward=relationForEndpoints(model!,relation!,source!.id,relation!.to)!==undefined;
+   const reverse=relationForEndpoints(model!,relation!,relation!.from,source!.id)!==undefined;
+   if (!forward && !reverse) {
     const publishedDatasets = Object.values(model!.datasets);
     const endpointSymbol = (id: string) => publishedDatasets.find(dataset => dataset.id === id)?.symbol ?? id;
     throw new Fault(

@@ -133,6 +133,7 @@ ${manual.body}`);
       const label=description||item.names?.[0]||(item.kind==='Dataset'?'可查询数据集。':undefined);
       const details:string[]=[];
       let directory:string[]=[];
+      if(facts.inheritedFrom)details.push('继承自 `'+facts.inheritedFrom+'`。');
       if(item.kind==='Dataset'){
         const parent=facts.virtualSubDataset;
         const datasetType=parent?.rowType?'VirtualSubDataset('+parent.rowType+')':c.rowType?'Dataset('+c.rowType+')':undefined;
@@ -177,6 +178,11 @@ ${manual.body}`);
           const absent=parentMembers.filter(member=>!memberSymbols.has(member.symbol)).map(member=>'`'+member.symbol+'`');
           details.push('- '+sharedCount+' 个同名同契约成员见父数据集 `'+parentCard.dari.dataset+'`，引用时使用当前数据集的行类型。');
           if(absent.length)details.push('- 父数据集独有成员 '+absent.join('、'));
+        }
+        if(c.inheritedRelations?.length){
+          details.push('', '### 继承的关系', '');
+          for(const relation of c.inheritedRelations)
+            details.push('- `'+relation.symbol+'` · `'+relation.from+'` → `'+relation.to+'`');
         }
         directory=memberDirectory(c.rowType??c.dataset,differences,3);
       }

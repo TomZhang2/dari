@@ -85,7 +85,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       });
       const contracts=await infoContracts([...new Map([...relatedPoints,...originPoints,...points].map(point=>[point.id,point])).values()],exec);
       for(const item of data.items){
-        item.dari=contracts[item.id];
+        if(Object.hasOwn(contracts,item.id))item.dari=contracts[item.id];
         const datasetSymbol=(id:string)=>(contracts[id] as {dataset?:string}|undefined)?.dataset??id;
         if(item.kind==='AbstractDatasetUnion'){
           item.facts.datasetSymbols=item.facts.datasets.map(datasetSymbol);
@@ -101,13 +101,14 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         if(item.facts.virtualSubDataset){
           const parent=item.facts.virtualSubDataset.parent;
           item.facts.virtualSubDataset.parentSymbol=datasetSymbol(parent);
-          item.facts.virtualSubDataset.rowType=(contracts[parent] as {rowType?:string}|undefined)?.rowType;
+          const rowType=(contracts[parent] as {rowType?:string}|undefined)?.rowType;
+          if(rowType!==undefined)item.facts.virtualSubDataset.rowType=rowType;
         }
         for(const child of item.facts.virtualSubDatasets??[])child.datasetSymbol=datasetSymbol(child.dataset);
 
         item.origin = (item.facts.origin ?? []).flatMap((id:string) => {
           const source = contracts[id] as {dataset?:string;rowType?:string;symbol?:string;kind?:string}|undefined;
-          return source?.dataset && source.symbol ? [{symbol:(source.rowType??source.dataset)+'::'+source.symbol,kind:source.kind}] : [];
+          return source?.dataset && source.symbol ? [{symbol:(source.rowType??source.dataset)+'::'+source.symbol,...(source.kind?{kind:source.kind}:{})}] : [];
         });
         const field=item.facts.predicate?.field;
         if(item.kind!=='Measure'||typeof field!=='string')continue;

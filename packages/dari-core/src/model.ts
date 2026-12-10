@@ -23,7 +23,7 @@ export type MemberCapabilities = {projectable:boolean;groupable:boolean;filters:
 export type MemberSymbol = {
     kind:'dimension'|'measure'; id:string; symbol:string; owner:string; type:Type; capabilities?:MemberCapabilities; sumSource?:string;
 };
-export type RelationSymbol={kind:'relation';id:string;symbol:string;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
+export type RelationSymbol={kind:'relation';id:string;symbol:string;wireSymbol?:string;inherited_from?:string|null;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
 export type NodeType = {kind:'node';index:number;id:string;dataset:DatasetSymbol};
 export type QueryExprType =
     {kind:'literal';value:null|boolean|number|string;type:Type} |
@@ -91,6 +91,7 @@ export type ModelCheckPort = {
     abstractDatasetUnions?:ReadonlyMap<string,AbstractDatasetUnion>;
     virtualSubDatasets?:ReadonlyMap<string,VirtualSubDataset>;
     relations?:Record<string,RelationSymbol>;
+    inheritedRelations?:readonly RelationSymbol[];
     check_type(intent:IntentType,encoded:EncodedIntent):CheckedIntent;
 };
 /** Backend rows use the published column encoding; execution never re-plans the query. */
@@ -167,8 +168,8 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         return mark({root:intent.nodes[intent.root]?.id??'',...(intent.branches?{branches:intent.branches.map(encode)}:{}),...(intent.regroup?{regroup:true}:{}),...(intent.pair?{pair:{left:intent.nodes[intent.pair.left].id,right:intent.nodes[intent.pair.right].id}}:{}),nodes:intent.nodes.map(n=>mark({id:n.id,dataset:n.dataset.symbol},n)),steps:intent.steps.map(step=>{
             let body:unknown;
             switch(step.kind){
-                case 'exists':body={relation:step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
-                case 'connect':body={relation:step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
+                case 'exists':body={relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
+                case 'connect':body={relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
                 case 'filter':body=expression(step.predicate);break;
                 case 'group_by':
                 case 'project':body=expression(step.value);break;

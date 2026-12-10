@@ -119,11 +119,18 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
       continue;
     }
     try{
-      const p=getPoint(graph,id);
-      const {path}=knowledgeNode(graph,id);const query:Fact={};
+      const parts=id.split('/');
+      const subset=parts[0]==='datasets'&&parts.length===4&&['dimensions','measures'].includes(parts[2])
+        ?graph.virtualSubDatasets?.get(decodeURIComponent(parts[1])):undefined;
+      const inherited=subset&&!knowledgePoints(graph).has(id)
+        ?'datasets/'+encodePart(subset.parent)+'/'+parts.slice(2).join('/'):undefined;
+      const p=getPoint(graph,inherited??id);
+      const path=knowledgeNode(graph,inherited??id).path;
+      if(inherited)path[1]=subset!.dataset;
+      const query:Fact={};
       if(path[0]==='datasets'){query.dataset=path[1];if(path.length===4){const member:Record<string,string>={fields:'field',dimensions:'dimension',measures:'measure',roles:'role'};if(member[path[2]])query[member[path[2]]]=path[3];if(path[2]==='relations')query.relation=p.fact.relation??path[3];}}
       else if(path[0]==='entities')query.entity=path[1];else if(path[0]==='relations')query.relation=path[1];
-      items.push({id,kind:p.kind,...(hasOwnedNodes(graph)?{node:p.root,path:path.slice(2)}:{}),...query,...(p.names.length?{names:p.names}:{}),...(p.doc.trim()?{doc:p.doc}:{}),facts:{...definition(p),...(p.kind==='Dataset'?datasetRelationships(graph,path[1]):{})}});
+      items.push({id,kind:p.kind,...(hasOwnedNodes(graph)?{node:inherited?parts.slice(0,2).join('/'):p.root,path:path.slice(2)}:{}),...query,...(p.names.length?{names:p.names}:{}),...(p.doc.trim()?{doc:p.doc}:{}),facts:{...definition(p),...(inherited?{inheritedFrom:inherited}:{}),...(p.kind==='Dataset'?datasetRelationships(graph,path[1]):{})}});
     }catch(error){errors.push({id,error:(error as Error).message});}
   }
   return {items,...(errors.length?{errors}:{})};

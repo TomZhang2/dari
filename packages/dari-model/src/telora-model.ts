@@ -120,13 +120,16 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         });
     }
     const datasetIds=new Set(Object.values(datasets).map(dataset=>dataset.id));
+    const relations=contract.relations.map(r=>({...r,kind:'relation' as const}));
     const model:ModelCheckPort={
         ...(abstractDatasetUnions===undefined?{}:{abstractDatasetUnions:readAbstractDatasetUnions(abstractDatasetUnions,id=>datasetIds.has(id))}),
         ...(virtualSubDatasets===undefined?{}:{virtualSubDatasets:readVirtualSubDatasets(virtualSubDatasets,id=>datasetIds.has(id))}),
         contractId:contract.contract_id,
         supportsLiteralFalse:contract.supports_literal_false===true,
         implementationId,
-        datasets,types,castTargets,relations:Object.fromEntries(contract.relations.map(r=>[r.symbol,{...r,kind:'relation' as const}])),
+        datasets,types,castTargets,
+        relations:Object.fromEntries(relations.filter(r=>!r.inherited_from).map(r=>[r.symbol,r])),
+        inheritedRelations:relations.filter(r=>r.inherited_from),
         check_type(intent:IntentType,encoded:EncodedIntent){
             const start=performance.now();
             const checked:WireTemplate=request('ontology/model',{method:'transform',input:{intent:encoded.wire,dialect}},encoded.origins.map(o=>({...o,path:['input','intent',...o.path]})),encoded.digest);

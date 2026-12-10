@@ -7,7 +7,7 @@ import {precision} from './format.ts';
 import {validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {sharedTypes,semantic,timeType} from './shared-types.ts';
 import {hasPlanBindings,lowerPlanBindings,resolvePlanNames} from './bindings.ts';
-import {lowerNodeBindings,virtualEndpointSuggestion} from './node-bindings.ts';
+import {lowerNodeBindings,relationForEndpoints,virtualEndpointSuggestion} from './node-bindings.ts';
 import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText} from './diagnostics.ts';
 import {findDataset,encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure} from './model.ts';
 import type {ModelCheckPort as ModelPort,CheckedIntent,IntentType,QueryExprType,QueryOperation} from './model.ts';
@@ -453,7 +453,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(message.startsWith('graph measure source may be multiplied by a joined relation')){
    const relationId=/joined relation: (\S+)$/.exec(message)?.[1];
    const relation=Object.values(model?.relations??{}).find(candidate=>candidate.id===relationId);
-   const label=relation?.symbol??relationId;
+   const label=relation?.symbol??model?.inheritedRelations?.find(candidate=>candidate.id===relationId)?.inherited_from??relationId;
    return new Fault(label?'关联 '+label+' 可能重复展开度量来源行':'关联可能重复展开度量来源行',focus?.start??query.at,{
     stage:'model',code:'relation-grain',
     reason:'当前分组中，同一条度量来源记录可能通过关联匹配多次，聚合结果可能偏离预期。',
@@ -1251,42 +1251,43 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(policy&&policy.args.length!==1)err(policy,'Relation policy requires one published Relation');
     const relation=policy?policy.args[0]:argument;
     if(step.args.length!==(step.name==='exists'?(minCount?5:4):3)||relation.k!=='ref'||relation.path.length!==1||from.k!=='ref'||from.path.length!==1||to.k!=='ref'||to.path.length!==1)err(step,step.name+' requires a published Relation symbol and two bound nodes'+(step.name==='exists'?' followed by a peer predicate':''));
-    const r=model!.relations?.[relation.path[0]],a=aliases.get(from.path[0]),b=aliases.get(to.path[0]);
-    if(!r)err(relation,'Unknown published Relation symbol '+relation.path[0]);
+    const declared=model!.relations?.[relation.path[0]],a=aliases.get(from.path[0]),b=aliases.get(to.path[0]);
+    if(!declared)err(relation,'Unknown published Relation symbol '+relation.path[0]);
     if(a===undefined||b===undefined)err(step,'connect endpoints must be declared model nodes');
+    const actualFrom=nodes[a!].dataset;
+    const actualTo=nodes[b!].dataset;
+    const r=relationForEndpoints(model!,declared!,actualFrom.id,actualTo.id);
+    if(!r&&step.name==='connect'){
+     const publishedDatasets=Object.values(model!.datasets);
+     const datasetSymbol=(id:string)=>publishedDatasets.find(dataset=>dataset.id===id)?.symbol??id;
+     const candidates=[...new Set([...Object.values(model!.relations??{}),...model!.inheritedRelations??[]]
+      .filter(candidate=>candidate.from===actualFrom.id&&candidate.to===actualTo.id)
+      .map(candidate=>candidate.inherited_from??candidate.symbol))].sort();
+     err(step,'Relation '+declared!.symbol+' does not match the declared '+step.name+' endpoints',{
+      code:'relation-endpoint-mismatch',
+      end:step.end,
+      reason:'实际端点为 '+actualFrom.symbol+' → '+actualTo.symbol+
+       '。该关系要求 '+datasetSymbol(declared!.from)+' → '+datasetSymbol(declared!.to)+'。',
+      suggestion:[virtualEndpointSuggestion(model!,declared!,actualFrom,declared!.from),
+       virtualEndpointSuggestion(model!,declared!,actualTo,declared!.to)].filter(Boolean).join(' ')||(candidates.length
+       ?'按业务含义选择连接实际端点的已发布关系 '+candidates.join('、')+'，或按原关系声明的顺序传入对应节点。'
+       :'按原关系声明的 from/to 顺序传入对应节点，或查找连接实际端点的已发布关系。')
+     });
+    }
     if(step.name==='exists'){
      if(minCount&&(minCount.k!=='literal'||!Number.isSafeInteger(minCount.value)||minCount.value<1))
       err(minCount,'exists minimum match count requires a positive integer literal');
-     steps.push({kind:'exists',relation:r!,from:a!,to:b!,predicate:expression(predicate),...(minCount?{minCount:minCount.value}:{})});
+     steps.push({kind:'exists',relation:r??declared!,from:a!,to:b!,predicate:expression(predicate),...(minCount?{minCount:minCount.value}:{})});
     }
     else {
-     const actualFrom=nodes[a!].dataset;
-     const actualTo=nodes[b!].dataset;
-     if(r!.from!==actualFrom.id||r!.to!==actualTo.id){
-      const publishedDatasets=Object.values(model!.datasets);
-      const datasetSymbol=(id:string)=>publishedDatasets.find(dataset=>dataset.id===id)?.symbol??id;
-      const candidates=[...new Set(Object.values(model!.relations??{})
-       .filter(candidate=>candidate.from===actualFrom.id&&candidate.to===actualTo.id)
-       .map(candidate=>candidate.symbol))].sort();
-      err(step,'Relation '+r!.symbol+' does not match the declared connect endpoints',{
-       code:'relation-endpoint-mismatch',
-       end:step.end,
-       reason:'实际端点为 '+actualFrom.symbol+' → '+actualTo.symbol+
-        '。该关系要求 '+datasetSymbol(r!.from)+' → '+datasetSymbol(r!.to)+'。',
-       suggestion:[virtualEndpointSuggestion(model!,r!,actualFrom,r!.from),
-        virtualEndpointSuggestion(model!,r!,actualTo,r!.to)].filter(Boolean).join(' ')||(candidates.length
-        ?'按业务含义选择连接实际端点的已发布关系 '+candidates.join('、')+'，或按原关系声明的顺序传入对应节点。'
-        :'按原关系声明的 from/to 顺序传入对应节点，或查找连接实际端点的已发布关系。')
-      });
-     }
      const presence=modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);
      const forward=presence.has(a!);
      const cardinality=forward?r!.toCardinality:r!.fromCardinality;
      if(!policy&&(presence.get(forward?a!:b!)||cardinality==='Optional'||cardinality==='Many0')){
       err(step,'Connection may have no match; choose allow_none or deny_none',{
        code:'optional-connect',end:step.end,
-       reason:'关系 '+r!.symbol+' 沿本次方向可能未匹配，当前对端基数为 '+cardinality+'。',
-       suggestion:'connect(allow_none('+r!.symbol+')) 保留未匹配行；connect(deny_none('+r!.symbol+')) 排除未匹配行。'
+       reason:'关系 '+declared!.symbol+' 沿本次方向可能未匹配，当前对端基数为 '+cardinality+'。',
+       suggestion:'connect(allow_none('+declared!.symbol+')) 保留未匹配行；connect(deny_none('+declared!.symbol+')) 排除未匹配行。'
       });
      }
      steps.push({kind:'connect',relation:r!,from:a!,to:b!,...(policy?.name==='deny_none'?{required:true}:policy?.name==='allow_none'?{allowMissing:true}:{})});
