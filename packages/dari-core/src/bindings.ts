@@ -211,6 +211,13 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    });
   }
   let r={...input,steps:[...input.steps],scope:new Map(input.scope)};
+  if(operation.name==='lookup_identity'){
+   if(r.language!=='query'||!r.projected||!r.steps.some(step=>step.name==='top'||step.name==='truncate'))
+    fail(operation,'lookup_identity requires a bounded remote result');
+   const step=rewrite(operation,r.scope);
+   return {...r,bindings:[],branches:[ast(r)],regroup:true,steps:[step],key:{}};
+  }
+  const groupedOutput=r.steps.at(-1)?.name==='project'&&r.steps.at(-2)?.name==='group_by';
   const endpoints=new Map<string,Node>();
   if(['connect','exists'].includes(operation.name)&&r.language==='query'&&!r.projected){
    const args=operation.args;
@@ -226,7 +233,11 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     endpoints.set(name,endpoint);
    }
   }
-  if(r.language==='query'&&r.projected&&!r.branches&&(operation.name==='group_by'||operation.name==='filter'&&operation.args[0]?.k==='binary'&&operation.args[0].right?.name==='avg')&&r.steps.at(-1)?.name==='project'){
+  const postGroupFilter=groupedOutput&&operation.name==='filter';
+  if(r.language==='query'&&r.projected&&r.steps.length&&
+     (operation.name==='group_by'||postGroupFilter||
+      !r.branches&&operation.name==='filter'&&operation.args[0]?.k==='binary'&&operation.args[0].right?.name==='avg')&&
+     (r.steps.at(-1)?.name==='project'||r.regroup&&r.steps.at(-1)?.name==='filter')){
    r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
   }
   // Preserve model ownership of ordering/selection whenever it can consume the
@@ -282,6 +293,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(peer)r.row=peer;
   }
   r.steps.push(step);
+  if(operation.name==='group_by'&&r.language==='query')r.row=ref('out',operation.at);
   if(operation.name==='project'||operation.name==='cast_as'){
    r.projectedInputs=new Set([...r.projectedInputs??[],...r.scope.keys()]);
    r.orderingScope=r.scope;r.projected=true;r.row=ref('out',operation.at);

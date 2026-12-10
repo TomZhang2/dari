@@ -1,4 +1,4 @@
 {
   "title": "Dari analysis",
-  "description": "Use dari_vocab for vocabulary alignment, dari_kg_discover for fuzzy conceptual discovery, and dari_kg_routes/dari_kg_info for paths and details. Author DARI with host file tools; dari_check validates source, dari_submit delivers Answer, and dari_renew_context renews acquisition context. dari_read reads built-in manuals."
+  "description": "Use dari_vocab for vocabulary alignment, dari_kg_discover for fuzzy conceptual discovery, and dari_kg_routes/dari_kg_info for paths and details. Author DARI with host file tools; dari_check validates source, dari_submit delivers Answer, and dari_renew_context renews acquisition context. Read technical manuals with dari_kg_info."
 }

@@ -66,10 +66,16 @@ LocalDate("2026-02-01") 表达日期，TimeZone("Asia/Shanghai") 表达固定时
 
 `calendar_floor`、`calendar_ceil`、`date_of` 和 `shift_date` 返回 LocalDate；`calendar_period`、`date_range` 和 `shift_dates` 返回 DateRange；at_zone(DateRange,TimeZone) 与 time_range(instant,instant) 返回 TimeRange。`calendar_floor`、`calendar_ceil` 和 `calendar_period` 接收日期、单位及可选 Weekday；`shift_date` 和 `shift_dates` 接收日期或区间、单位、移动数量及可选 DateOverflow。date_of 接收瞬时值和 TimeZone；单参数 date_of(zoned) 要求 DateTimeTz，使用其自带地区。LocalDate 是无时刻的日期，不做时区转换。`intersection` 和 `overlaps` 接收同类区间；contains 接收区间和端点；is_empty 判断空区间。
 
-区间端点为 `.start` 和 `.end`，DateRange 端点为 LocalDate，TimeRange 端点为 EpochMillis。统一使用半开区间，空区间有效，逆向区间报错；普通对象不能冒充区间。日期转瞬时值必须显式指定时区，月末收敛必须显式选择 Clamp。当前这些日历准备函数只在局部计算中使用，不在 SQL 行表达式中展开；地区日历分桶见 dari://help/dari-remote.md；固定时长分桶、批量分割及 input! 尚未提供。
+区间端点为 `.start` 和 `.end`，DateRange 端点为 LocalDate，TimeRange 端点为 EpochMillis。统一使用半开区间，空区间有效，逆向区间报错；普通对象不能冒充区间。日期转瞬时值必须显式指定时区，月末收敛必须显式选择 Clamp。当前这些日历准备函数只在局部计算中使用，不在 SQL 行表达式中展开；地区日历分桶见 `help/remote/time`；固定时长分桶、批量分割及 input! 尚未提供。
 
 按地区日历计算日、周、月的起止端点，再分别传入查询；跨日区间不要用固定 86400000 毫秒推算，以保留夏令时等地区规则。
 
-本地与远端的数据库分桶见 dari://help/dari-remote.md。
+本地查询同样支持 `utc_bucket` 和 `calendar_bucket`。分桶签名见 `help/remote/time`。
 
 比较模型数值 newtype 时，用该类型构造阈值，例如 `temperature > ic::DegreesCelsius(20.0)`。本地集合运算要求同名列具有一致的基础业务类型。`union`、`union_all` 保留任一输入的可空性，`intersect` 仅在所有输入都可空时保留可空性，`except` 沿用左侧可空性。
+
+## 上界与展示对齐
+
+远端结果须先证明至多 500 行，本地查询可以继续处理已取得的表。无界的本地关系计划可供后续组合，实际物化前须证明至多 500 行。`is_empty` 可在本地计划上用存在性检查。
+
+多张结果表为同一图表提供宽表时，按共同键用 `join` 对齐，再投影所需列。投影可用 `deny_none` 排除可空表达式为空的行并输出非空列。

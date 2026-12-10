@@ -23,9 +23,9 @@ try{
  const local='data input=table([{n:1}]);data output=query_local! {from(input).as!(r) |> project({n:r.n})};answer tree! {Answer []};';
  const policyRequests=[
   {id:1,method:'check',source:local},
-  {id:2,method:'check',source:local,disableLocalQuery:true},
-  {id:3,method:'resolve',source:local,disableLocalQuery:true},
-  {id:4,method:'check',source:'data n=1+2;answer tree! {Answer [UseValue(ref=n)]};',disableLocalQuery:true},
+  {id:2,method:'check',source:local,enableLocalQuery:false},
+  {id:3,method:'resolve',source:local,enableLocalQuery:false},
+  {id:4,method:'check',source:'data n=1+2;answer tree! {Answer [UseValue(ref=n)]};',enableLocalQuery:false},
   {id:5,method:'resolve',source:local},
  ];
  const policyReplies=run([cli,'serve'],policyRequests.map(v=>JSON.stringify(v)).join('\n')+'\n').trim().split('\n').map(v=>JSON.parse(v));

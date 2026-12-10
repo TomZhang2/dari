@@ -1,10 +1,6 @@
 // 自带技能：注册进 skills 服务（可选依赖）的 runtime 层，对所有工作区可见。
-// SKILL_CONTENT 是运行时注册的正文。
 import { errorText } from './host.ts';
 import type { LogFn, PluginContext, SkillsService } from './host.ts';
-
-/** rank 250：工作区自己的 skill(100/200) 能覆盖它，用户级(400/500) 不能。 */
-const SKILL_CONTENT = '# 数据分析入口\n\n工作方法、DARI 手册和工作纪律已按 workflow → dari → rules 完整载入系统上下文，无需为了开始任务调用 dari_read。按已载入说明理解意图、检索领域知识、在同一份 .dari 中设计和检查查询、解析并交付。仅所选图表的 dari-figures.md 分册按需读取；三份已载入手册只在逐字引用或上下文压缩后重读。\n';
 
 export const SKILL = {
   name: 'dari-work',
@@ -16,7 +12,7 @@ export const SKILL = {
  * 注册动作（幂等）。技能服务是**可选依赖**：加载时它可能还没起来，所以调用方在第一次工具调用
  * 时再补一次；已注册则空操作。
  */
-export function createSkillRegistration(ctx: PluginContext, log: LogFn): () => boolean {
+export function createSkillRegistration(ctx: PluginContext, log: LogFn, content: string): () => boolean {
   let registered = false;
   return (): boolean => {
     if (registered) return true;
@@ -29,9 +25,9 @@ export function createSkillRegistration(ctx: PluginContext, log: LogFn): () => b
     const skills = found;
     if (skills === null || typeof skills.register !== 'function') return false;
     try {
-      ctx.effect(() => skills.register({ ...SKILL, content: SKILL_CONTENT }));
+      ctx.effect(() => skills.register({ ...SKILL, content }));
       registered = true;
-      log(`[dari] skill "${SKILL.name}" registered (runtime) · ${Buffer.byteLength(SKILL_CONTENT, 'utf8')} bytes`);
+      log(`[dari] skill "${SKILL.name}" registered (runtime) · ${Buffer.byteLength(content, 'utf8')} bytes`);
     } catch (cause) {
       log(`[dari] cannot register skill "${SKILL.name}": ${errorText(cause)}`);
       registered = true;

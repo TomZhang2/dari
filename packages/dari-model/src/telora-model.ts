@@ -15,7 +15,7 @@ import type {ModelDialect} from './dialect.ts';
 
 type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:string;storage:string;nullable:boolean;sum_source?:string|null}&Partial<import("../../dari-core/src/model.ts").MemberCapabilities>;
 type WireDataset={id:string;symbol:string;row_type?:string|null;members:WireMember[]};
-type WireTemplate={pivot_rank?:Pick<WireTemplate,'sql'|'bindings'>|null;union_branches?:Pick<WireTemplate,'sql'|'bindings'>[];pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings:any[];columns:(ResultColumn&{logical:string})[];max_rows:number|null};
+type WireTemplate={pivot_rank?:Pick<WireTemplate,'sql'|'bindings'|'union_branches'>|null;union_branches?:Pick<WireTemplate,'sql'|'bindings'|'union_branches'>[]|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string})[];max_rows:number|null;key_columns?:string[]|null};
 export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     accessSync(artifact);
     const artifactBytes=readFileSync(artifact);
@@ -133,7 +133,9 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             stats.checkMs.push(performance.now()-start);
             const fields:Record<string,Type>=Object.create(null);
             for(const c of checked.columns){const t=business(c.logical,c.type);fields[c.name]=c.nullable?{kind:'option',inner:t}:t;}
-            return {element:{kind:'schema',fields},container:checked.container,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&checked.container==='table',maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
+            const keyColumns=checked.key_columns??undefined;
+            if(keyColumns&&(new Set(keyColumns).size!==keyColumns.length||keyColumns.some(name=>!Object.hasOwn(fields,name))))throw Error('Invalid model result key');
+            return {element:{kind:'schema',fields},container:checked.container,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&checked.container==='table',maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
         }
     };
     function bind(plan:unknown,parameters:unknown[],total=false){
@@ -147,12 +149,21 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             if(!template)throw Error('Model transform contradicts published total row count capability');
             const positional=dialect==='Uql';
             const pattern=positional
-                ?/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)|\?/g
-                :/'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)/g;
-            const bindSql=(template:string, allocated:WireTemplate["bindings"])=>{
+                ?/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)|\?|__dari_union_branches__|__dari_input_(\d+)__/g
+                :/'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)|__dari_union_branches__|__dari_input_(\d+)__/g;
+            const bindSql=(template:string, allocated:NonNullable<WireTemplate["bindings"]>, branches:WireTemplate['union_branches']=null):string=>{
                 const positions=new Map<string,number>();
                 let occurrences=0;
-                const sql=template.replace(pattern,(token,constant,parameter)=>{
+                const sql=template.replace(pattern,(token,constant,parameter,input)=>{
+                if(input!==undefined){
+                    const branch=branches?.[Number(input)];
+                    if(!branch)throw Error('Model transform is missing an input query');
+                    return bindSql(branch.sql,branch.bindings??[],branch.union_branches);
+                }
+                if(token==='__dari_union_branches__'){
+                    if(!branches?.length)throw Error('Model transform is missing its input queries');
+                    return branches.map(branch=>bindSql(branch.sql,branch.bindings??[],branch.union_branches)).join(' UNION ALL ');
+                }
                 if(constant===undefined&&parameter===undefined){
                     if(!positional||token!=='?')return token;
                     if(occurrences>=allocated.length)throw Error('Model transform contradicts published UQL bindings');
@@ -192,10 +203,8 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 if(positional&&occurrences!==allocated.length)throw Error('Model transform contradicts published UQL bindings');
                 return sql;
             };
-            const sql=checked.union_branches
-                ?template.replace('__dari_union_branches__',()=>checked.union_branches!.map(branch=>bindSql(branch.sql,branch.bindings)).join(' UNION ALL '))
-                :bindSql(template,total?(checked.total_bindings??checked.bindings):checked.bindings);
-            const rankSql=checked.pivot_rank?bindSql(checked.pivot_rank.sql,checked.pivot_rank.bindings):undefined;
+            const sql=bindSql(template,(total?checked.total_bindings??checked.bindings:checked.bindings)??[],checked.union_branches);
+            const rankSql=checked.pivot_rank?bindSql(checked.pivot_rank.sql,checked.pivot_rank.bindings??[],checked.pivot_rank.union_branches):undefined;
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined};
     }
     return {model,bind,stats,contract,codecs,codecModuleSource:contract.codec_module,

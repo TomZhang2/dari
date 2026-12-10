@@ -7,126 +7,140 @@ import {searchPoints,routePoints} from '@local/dari-model';
 import { readPoints } from '@local/dari-model';
 import { isRecord, type ToolDefinition, type ToolExec } from '@local/dari-model';
 import type { Knowledge } from '@local/dari-model';
-import {readWindow} from '@local/dari-model';
-const readTextLines=(text:string,rel:string,offset:unknown,limit:unknown,_tool:string)=>readWindow([text],rel,offset,limit);
-import { helpFiles, helpEntries } from './help-files.ts';
-import { OBJECT_OUTPUT, renderWorkRead } from '@local/dari-model';
+import type { Manual } from './help-files.ts';
+import { OBJECT_OUTPUT } from '@local/dari-model';
 
-/** Agent surface: fixed knowledge queries; typed relation expressions stay in data analysis drafts. */
-export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge, infoContracts?: (points:any[],exec:ToolExec)=>Promise<Record<string,unknown>>): ToolDefinition[] {
-  const files = { ...helpFiles };
+/** Agent surface: fixed knowledge queries and built-in technical manuals. */
+export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge, manuals: ReadonlyMap<string, Manual>, infoContracts?: (points:any[],exec:ToolExec)=>Promise<Record<string,unknown>>): ToolDefinition[] {
   const check = (args: unknown, allowed: string[]): Record<string, unknown> => {
     if (!isRecord(args) || Object.keys(args).some(k => !allowed.includes(k))) throw new Error('Use only the declared tool parameters: ' + allowed.join(', '));
     return args;
   };
-  const method = async (name:string,args:Record<string,unknown>,exec:ToolExec) => {
-    exec.signal?.throwIfAborted();
+  const modelInfo = async (ids:string[],exec:ToolExec) => {
     const entry=knowledge.ensureWorkspace(exec);
     const index=await knowledge.ensureIndex(entry);
     exec.signal?.throwIfAborted();
-    if(name==='info'){
-      let data=readPoints(index.knowledge,{ids:args.ids});
-      const ids=[...new Set(args.ids as string[])];
-      const requests=new Map<string,string>();
-      const publishedTypes=new Map<string,unknown>();
-      if(infoContracts){
-        const symbols=data.errors?.filter(error=>error.id.includes('::')&&!error.id.includes('/')&&error.id.split('.').length<=2&&!error.id.endsWith('.'))??[];
-        if(symbols.length){
-          const publicTypes=new Map(Array.from(index.canonicalTypeIds??[],([id,canonical])=>['types/'+encodePart(canonical),id]));
-          const publicId=(id:string)=>{
-            const [root,type,...path]=id.split('/');
-            if(root!=='types')return id;
-            return [publicTypes.get(root+'/'+type)??root+'/'+type,...path].join('/');
-          };
-          const locations=await infoContracts(symbols.map(({id})=>{
-            const [symbol,member]=id.split('.');
-            return {id,kind:'Symbol',symbol,member};
-          }),exec) as Record<string,{knowledgeId?:string;typeContract?:unknown}>;
-          for(const id of ids){
-            const location=locations[id]?.knowledgeId;
-            if(location)requests.set(id,publicId(location));
-            const contract=locations[id]?.typeContract;
-            if(contract)publishedTypes.set(id,contract);
-          }
-          data=readPoints(index.knowledge,{ids:ids.map(id=>requests.get(id)??id)});
+    let data=readPoints(index.knowledge,{ids});
+    const requests=new Map<string,string>();
+    const publishedTypes=new Map<string,unknown>();
+    if(infoContracts){
+      const symbols=data.errors?.filter(error=>error.id.includes('::')&&!error.id.includes('/')&&error.id.split('.').length<=2&&!error.id.endsWith('.'))??[];
+      if(symbols.length){
+        const publicTypes=new Map(Array.from(index.canonicalTypeIds??[],([id,canonical])=>['types/'+encodePart(canonical),id]));
+        const publicId=(id:string)=>{
+          const [root,type,...path]=id.split('/');
+          if(root!=='types')return id;
+          return [publicTypes.get(root+'/'+type)??root+'/'+type,...path].join('/');
+        };
+        const locations=await infoContracts(symbols.map(({id})=>{
+          const [symbol,member]=id.split('.');
+          return {id,kind:'Symbol',symbol,member};
+        }),exec) as Record<string,{knowledgeId?:string;typeContract?:unknown}>;
+        for(const id of ids){
+          const location=locations[id]?.knowledgeId;
+          if(location)requests.set(id,publicId(location));
+          const contract=locations[id]?.typeContract;
+          if(contract)publishedTypes.set(id,contract);
         }
+        data=readPoints(index.knowledge,{ids:ids.map(id=>requests.get(id)??id)});
       }
-      if(infoContracts&&data.items.length){
-        const points=data.items.map(item=>{
-          const point:any={id:item.id,kind:item.kind};
-          for(const key of ['dataset','dimension','measure','relation'])if(item[key]!==undefined)point[key]=item[key];
-          if(item.kind==='Entity')point.datasets=Object.entries(index.knowledge.datasets).filter(([,d])=>Array.isArray(d.subjects)&&d.subjects.some((s:any)=>semanticId(s.entity)===item.id)).map(([id])=>id);
-          if(item.kind==='Type')point.type=item.id;
-          if(item.kind==='Value'&&item.id.startsWith('types/')){const parts=item.id.split('/');point.type=parts.slice(0,2).join('/');point.variant=decodeURIComponent(parts[3]);}
-          const canonical=point.type&&index.canonicalTypeIds?.get(point.type);
-          if(canonical)point.type='types/'+encodePart(canonical);
-          if(item.kind==='Field'&&item.dataset){
-            const d=index.knowledge.datasets[item.dataset];point.members=[];
-            for(const [section,kind] of [['dimensions','dimension'],['measures','measure']])for(const [id,m] of Object.entries((d?.[section]??{}) as Record<string,any>))if(typeof m.field==='string'&&semanticId(m.field)===item.id)point.members.push({id,kind});
-          }
-          return point;
-        });
-        const relatedDatasets=new Set<string>();
-        for(const item of data.items){
-          if(item.kind==='AbstractDatasetUnion')
-            for(const id of item.facts.datasets)relatedDatasets.add(id);
-          if(item.facts.virtualSubDataset)relatedDatasets.add(item.facts.virtualSubDataset.parent);
-          for(const child of item.facts.virtualSubDatasets??[])relatedDatasets.add(child.dataset);
-        }
-        const relatedPoints=[...relatedDatasets].map(id=>({
-          id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))
-        }));
-        const origins = [...new Set<string>(data.items.flatMap(item => item.facts.origin ?? []))];
-        const originPoints = origins.flatMap(id => {
-          const [root, dataset, kind, member] = id.split('/').map(decodeURIComponent);
-          if (root !== 'datasets' || !member || !['dimensions','measures'].includes(kind)) return [];
-          return [{id,dataset,kind:kind==='dimensions'?'Dimension':'Measure',[kind.slice(0,-1)]:member}];
-        });
-        const contracts=await infoContracts([...new Map([...relatedPoints,...originPoints,...points].map(point=>[point.id,point])).values()],exec);
-        for(const item of data.items){
-          item.dari=contracts[item.id];
-          const datasetSymbol=(id:string)=>(contracts[id] as {dataset?:string}|undefined)?.dataset??id;
-          if(item.kind==='AbstractDatasetUnion'){
-            item.facts.datasetSymbols=item.facts.datasets.map(datasetSymbol);
-            if(item.facts.attributes)item.facts.attributeSymbols=Object.fromEntries(
-              Object.entries(item.facts.attributes).map(([name,ids])=>[name,(ids as string[]).map(datasetSymbol)]));
-          }
-          if(item.facts.virtualSubDataset){
-            const parent=item.facts.virtualSubDataset.parent;
-            item.facts.virtualSubDataset.parentSymbol=datasetSymbol(parent);
-            item.facts.virtualSubDataset.rowType=(contracts[parent] as {rowType?:string}|undefined)?.rowType;
-          }
-          for(const child of item.facts.virtualSubDatasets??[])child.datasetSymbol=datasetSymbol(child.dataset);
-
-          item.origin = (item.facts.origin ?? []).flatMap((id:string) => {
-            const source = contracts[id] as {dataset?:string;rowType?:string;symbol?:string;kind?:string}|undefined;
-            return source?.dataset && source.symbol ? [{symbol:(source.rowType??source.dataset)+'::'+source.symbol,kind:source.kind}] : [];
-          });
-          const field=item.facts.predicate?.field;
-          if(item.kind!=='Measure'||typeof field!=='string')continue;
-          const dataset=index.knowledge.datasets[item.dataset];
-          if(!dataset)continue;
-          const anchor='datasets/'+encodePart(item.dataset)+'/fields/'+encodePart(field);
-          const dimensions=Object.entries((dataset.dimensions??{}) as Record<string,{field?:string}>)
-            .filter(([,dimension])=>dimension.field&&semanticId(dimension.field)===anchor);
-          if(dimensions.length===1)item.predicateMember=dimensions[0][0];
-        }
-      }
-      const items=new Map(data.items.map(item=>[item.id,item]));
-      const errors=new Map((data.errors??[]).map(error=>[error.id,error]));
-      data.items=ids.flatMap(id=>{
-        const item=items.get(requests.get(id)??id);
-        if(item)return [{...item,...(requests.has(id)?{requestedSymbol:id}:{})}];
-        const contract=publishedTypes.get(id);
-        return contract?[{id,kind:'Type',requestedSymbol:id,facts:{},dari:contract}]:[];
-      });
-      data.errors=ids.flatMap(id=>{
-        const error=errors.get(requests.get(id)??id);
-        return error&&!publishedTypes.has(id)?[{...error,id}]:[];
-      });
-      if(!data.errors.length)delete data.errors;
-      return {ok:true,model:entry.modelHash,data};
     }
+    if(infoContracts&&data.items.length){
+      const points=data.items.map(item=>{
+        const point:any={id:item.id,kind:item.kind};
+        for(const key of ['dataset','dimension','measure','relation'])if(item[key]!==undefined)point[key]=item[key];
+        if(item.kind==='Entity')point.datasets=Object.entries(index.knowledge.datasets).filter(([,d])=>Array.isArray(d.subjects)&&d.subjects.some((s:any)=>semanticId(s.entity)===item.id)).map(([id])=>id);
+        if(item.kind==='Type')point.type=item.id;
+        if(item.kind==='Value'&&item.id.startsWith('types/')){const parts=item.id.split('/');point.type=parts.slice(0,2).join('/');point.variant=decodeURIComponent(parts[3]);}
+        const canonical=point.type&&index.canonicalTypeIds?.get(point.type);
+        if(canonical)point.type='types/'+encodePart(canonical);
+        if(item.kind==='Field'&&item.dataset){
+          const d=index.knowledge.datasets[item.dataset];point.members=[];
+          for(const [section,kind] of [['dimensions','dimension'],['measures','measure']])for(const [id,m] of Object.entries((d?.[section]??{}) as Record<string,any>))if(typeof m.field==='string'&&semanticId(m.field)===item.id)point.members.push({id,kind});
+        }
+        return point;
+      });
+      const relatedDatasets=new Set<string>();
+      for(const item of data.items){
+        if(item.kind==='AbstractDatasetUnion')
+          for(const id of item.facts.datasets)relatedDatasets.add(id);
+        if(item.facts.virtualSubDataset)relatedDatasets.add(item.facts.virtualSubDataset.parent);
+        for(const child of item.facts.virtualSubDatasets??[])relatedDatasets.add(child.dataset);
+      }
+      const relatedPoints=[...relatedDatasets].map(id=>({
+        id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))
+      }));
+      const origins = [...new Set<string>(data.items.flatMap(item => item.facts.origin ?? []))];
+      const originPoints = origins.flatMap(id => {
+        const [root, dataset, kind, member] = id.split('/').map(decodeURIComponent);
+        if (root !== 'datasets' || !member || !['dimensions','measures'].includes(kind)) return [];
+        return [{id,dataset,kind:kind==='dimensions'?'Dimension':'Measure',[kind.slice(0,-1)]:member}];
+      });
+      const contracts=await infoContracts([...new Map([...relatedPoints,...originPoints,...points].map(point=>[point.id,point])).values()],exec);
+      for(const item of data.items){
+        item.dari=contracts[item.id];
+        const datasetSymbol=(id:string)=>(contracts[id] as {dataset?:string}|undefined)?.dataset??id;
+        if(item.kind==='AbstractDatasetUnion'){
+          item.facts.datasetSymbols=item.facts.datasets.map(datasetSymbol);
+          if(item.facts.attributes)item.facts.attributeSymbols=Object.fromEntries(
+            Object.entries(item.facts.attributes).map(([name,ids])=>[name,(ids as string[]).map(datasetSymbol)]));
+        }
+        if(item.facts.virtualSubDataset){
+          const parent=item.facts.virtualSubDataset.parent;
+          item.facts.virtualSubDataset.parentSymbol=datasetSymbol(parent);
+          item.facts.virtualSubDataset.rowType=(contracts[parent] as {rowType?:string}|undefined)?.rowType;
+        }
+        for(const child of item.facts.virtualSubDatasets??[])child.datasetSymbol=datasetSymbol(child.dataset);
+
+        item.origin = (item.facts.origin ?? []).flatMap((id:string) => {
+          const source = contracts[id] as {dataset?:string;rowType?:string;symbol?:string;kind?:string}|undefined;
+          return source?.dataset && source.symbol ? [{symbol:(source.rowType??source.dataset)+'::'+source.symbol,kind:source.kind}] : [];
+        });
+        const field=item.facts.predicate?.field;
+        if(item.kind!=='Measure'||typeof field!=='string')continue;
+        const dataset=index.knowledge.datasets[item.dataset];
+        if(!dataset)continue;
+        const anchor='datasets/'+encodePart(item.dataset)+'/fields/'+encodePart(field);
+        const dimensions=Object.entries((dataset.dimensions??{}) as Record<string,{field?:string}>)
+          .filter(([,dimension])=>dimension.field&&semanticId(dimension.field)===anchor);
+        if(dimensions.length===1)item.predicateMember=dimensions[0][0];
+      }
+    }
+    const items=new Map(data.items.map(item=>[item.id,item]));
+    const errors=new Map((data.errors??[]).map(error=>[error.id,error]));
+    data.items=ids.flatMap(id=>{
+      const item=items.get(requests.get(id)??id);
+      if(item)return [{...item,...(requests.has(id)?{requestedSymbol:id}:{})}];
+      const contract=publishedTypes.get(id);
+      return contract?[{id,kind:'Type',requestedSymbol:id,facts:{},dari:contract}]:[];
+    });
+    data.errors=ids.flatMap(id=>{
+      const error=errors.get(requests.get(id)??id);
+      return error&&!publishedTypes.has(id)?[{...error,id}]:[];
+    });
+    if(!data.errors.length)delete data.errors;
+    return {model:entry.modelHash,data};
+  };
+  const method = async (name:string,args:Record<string,unknown>,exec:ToolExec) => {
+    exec.signal?.throwIfAborted();
+    if(name==='info'){
+      if(!Array.isArray(args.ids)||args.ids.length<1||args.ids.length>64||args.ids.some(id=>typeof id!=='string'))
+        throw new Error('info accepts ids: 1..64 exact knowledge or manual IDs');
+      const ids=[...new Set<string>(args.ids)];
+      const modelIds=ids.filter(id=>!id.startsWith('help/'));
+      const manualIds=ids.filter(id=>id.startsWith('help/'));
+      const help=manualIds.flatMap(id=>{
+        const manual=manuals.get(id);
+        return manual?[manual]:[];
+      });
+      const helpErrors=manualIds.filter(id=>!manuals.has(id)).map(id=>({id,error:'当前环境没有此分册，请使用 dari-work 列出的分册 ID。'}));
+      if(!modelIds.length)return {ok:true,data:{items:[],manuals:help,errors:helpErrors}};
+      const {model,data}=await modelInfo(modelIds,exec);
+      return {ok:true,model,data:{...data,manuals:help,errors:[...(data.errors??[]),...helpErrors]}};
+    }
+    const entry=knowledge.ensureWorkspace(exec);
+    const index=await knowledge.ensureIndex(entry);
+    exec.signal?.throwIfAborted();
     if(name==='discover'){
       const data=discoverConcepts(index.knowledge,args);
       const points=new Map<string,{id:string;kind:string;dataset:string;dimension?:string;measure?:string}>();
@@ -217,27 +231,12 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       async execute(raw,exec){return method('routes',check(raw,['from','to','via']),exec);},
     },
     {
-      name: 'dari_kg_info', description: 'Copy 1..64 exact IDs from discovery, routes, or scoped search, e.g. datasets/network_device or ic::DEVICE_ALL. Dataset details can include the row type, VirtualSubDataset relationships and their filters, and Relations.',
+      name: 'dari_kg_info', description: 'Read 1..64 exact model IDs from knowledge tools and technical manual IDs listed in the dari-work skill. Both kinds can be read in one call.',
       parameters:{type:'object',properties:{ids:{type:'array',minItems:1,maxItems:64,items:{type:'string'}}},required:['ids'],additionalProperties:false},
       output: {schema:OBJECT_OUTPUT,render:renderInfo},
       async execute(raw,exec){return method('info',check(raw,['ids']),exec);},
     },
 
   ];
-  const builtinRead: ToolDefinition = {
-    name: 'dari_read',
-    description: 'Read built-in method manuals only. workflow.md, dari.md and rules.md are already fully loaded in the system context: do not read them to start a task; reread only for exact quotation or after context compression. Figure-specific manuals remain on demand. path="dari://help/" lists manuals; path="dari://help/<name>.md" reads one. offset/limit select line windows. Use the host file tools for local files and DARI source.',
-    parameters: {type:'object',properties:{path:{type:'string'},offset:{type:'integer',minimum:1},limit:{type:'integer',minimum:1,maximum:2000}},required:['path'],additionalProperties:false},
-    output: {schema:OBJECT_OUTPUT,render:renderWorkRead},
-    async execute(raw) {
-      const args=check(raw,['path','offset','limit']);
-      if(args.path==='dari://help/') {
-        const catalog=helpEntries(files).map(entry=>entry.name).join('\n');
-        return readTextLines(catalog,'dari://help/',args.offset,args.limit,'dari_read');
-      }
-      if(typeof args.path!=='string'||!Object.hasOwn(files,args.path)) throw new Error('Use dari://help/ to list built-in manuals; read local files with the host file tools');
-      return readTextLines(files[args.path],args.path,args.offset,args.limit,'dari_read');
-    },
-  };
-  return [builtinRead, ...definitions, ...fixed.filter(tool=>ENABLE_KNOWLEDGE_SEARCH||tool.name!=='dari_kg_search')];
+  return [...definitions, ...fixed.filter(tool=>ENABLE_KNOWLEDGE_SEARCH||tool.name!=='dari_kg_search')];
 }

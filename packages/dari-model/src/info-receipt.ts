@@ -66,8 +66,14 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
 }
 
 /** Preserve exact definitions, presenting only nonredundant public metadata. */
-export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoints>}):RenderBlock[]{
+export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoints> & {manuals?: {id:string; title:string; body:string}[]}}):RenderBlock[]{
   const sections:string[]=[];
+  const addManual = (manual: {id:string; title:string; body:string}) =>
+    sections.push(`## ${manual.title}
+
+\`${manual.id}\`
+
+${manual.body}`);
   const literal=(v:unknown)=>JSON.stringify(v);
   for(const item of value.data.items){
     const c=item.dari;
@@ -83,7 +89,7 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
     }
     if(item.kind==='Relation'&&c?.symbol&&c.from&&c.to){
       const cardinality:Record<string,string>={One:'恰好一个',Optional:'至多一个',Many0:'零个或多个',Many1:'至少一个'};
-      sections.push([`### ${c.symbol}`,'',...(item.doc?.trim()?[item.doc.trim(),'']:[]),
+      sections.push([`## ${c.symbol}`,'',...(item.doc?.trim()?[item.doc.trim(),'']:[]),
         `- \`${c.from}\` → \`${c.to}\`，每条来源记录可匹配${cardinality[c.toCardinality]??'数量未声明的'}目标记录`,
         `- 反向遍历时，每条目标记录可匹配${cardinality[c.fromCardinality]??"数量未声明的"}来源记录`].join("\n"));
       continue;
@@ -119,9 +125,9 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
       const body=item.kind==='Type'&&declaration.some(line=>line.startsWith('type '))
         ?['```telora',...declaration,'```']
         :declaration.map(line=>'- '+line.replace(/^# /,''));
-      sections.push([`### ${heading}`,...(label?['',String(label)]:[]),...(details.length?['',...details]:[]),
+      sections.push([`## ${heading}`,...(label?['',String(label)]:[]),...(details.length?['',...details]:[]),
         ...(body.length?['',...body]:[]),
-        ...(item.kind==='Dataset'&&c?.dataset&&c.members?.length?['',...memberDirectory(c.rowType??c.dataset,c.members,4)]:[])].join('\n'));
+        ...(item.kind==='Dataset'&&c?.dataset&&c.members?.length?['',...memberDirectory(c.rowType??c.dataset,c.members,3)]:[])].join('\n'));
       continue;
     }
     const lines=[`## ${heading}`,'',`- kind: ${item.kind}`];
@@ -163,6 +169,7 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
     }
     sections.push(lines.join('\n'));
   }
+  for(const manual of value.data.manuals??[])addManual(manual);
   for(const error of value.data.errors??[])sections.push(`## ${error.id}\n\n读取失败：${error.error}`);
   return [{type:'text',text:sections.join('\n\n')}];
 }

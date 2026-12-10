@@ -1,3 +1,4 @@
+import {createManuals} from '../src/help-files.ts';
 import {guidedTools} from '../src/guided-tools.ts';
 import {renderInfo} from '@local/dari-model';
 import assert from 'node:assert/strict';
@@ -11,7 +12,7 @@ const root=mkdtempSync(join(tmpdir(),'dari-adapter-'));
 const saved=new Map<string,string>(),messages:any[]=[];
 const session={id:'dari-adapter'};
 const options:any={config:{service,integration:fileURLToPath(new URL('../../../dari-model/src/dari-integration.ts',import.meta.url))},knowledge:{ensureWorkspace:()=>({root,settings:{model,dataFile,requireRunApproval:false}}),ensureIndex:async()=>({knowledge:{datasets:{device_kpi:{dimensions:{device_kpi_res_id:{}},measures:{cpu_usage:{}},subjects:[{entity:'entities/device',field:'datasets/device_kpi#fields/id'}]}},entities:{device:{}},types:{},relations:{server_belongs_to_tenant:{}},tools:{},items:[]}})},timeContext:{zones:new Map([[session,{kind:'resolved',timeZone:'Asia/Shanghai'}]])},attachments:()=>({async saveFile({data,name}:any){saved.set(name,Buffer.from(data).toString());return {name,attachmentId:name,bytes:data.length};},fileHostPath:({name}:any)=>'/attachments/'+name})};
-const runtime=createDariTools(options),tools=guidedTools(runtime.tools,options.knowledge,runtime.infoContracts),exec:any={agent:{session,inject:(message:any)=>messages.push(message)}};
+const runtime=createDariTools(options),tools=guidedTools(runtime.tools,options.knowledge,createManuals(false),runtime.infoContracts),exec:any={agent:{session,inject:(message:any)=>messages.push(message)}};
 const call=(name:string,args:any)=>tools.find(t=>t.name===name)!.execute(args as never,exec);
 try{
  assert(!tools.some(t=>t.name==='dari_symbols'));

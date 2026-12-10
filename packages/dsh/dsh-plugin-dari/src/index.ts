@@ -13,7 +13,8 @@ import { createIntegration } from '@local/dari-model';
 import { createKnowledge } from '@local/dari-model';
 import { loadUqlExecutor } from '@local/dari-model';
 import type { ModelDialect } from '@local/dari-model';
-import { installWorkMethods } from './work-methods.ts';
+import { localQueryEnabled } from '@local/dari-model';
+import { createManuals, createSkillContent } from './help-files.ts';
 import { createTimeContext } from '@local/dari-model';
 import { guidedTools } from './guided-tools.ts';
 import { createTools } from './tools.ts';
@@ -35,15 +36,17 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
     }
   };
 
-  const knowledge = createKnowledge({ ctx, log, config });
+  const enableLocalQuery = localQueryEnabled(config);
+  const manuals = createManuals(enableLocalQuery);
+  const skillContent = config.vocabularyHelper ? undefined : createSkillContent(manuals, enableLocalQuery);
+  const knowledge = createKnowledge({ ctx, log, config, skillContent });
   ctx.effect(() => knowledge.dispose);
   if (config.vocabularyHelper === true) {
     installVocabularyHelper({ ctx, knowledge, log, config });
     return;
   }
 
-  installWorkMethods(ctx);
-
+  ctx.systemPrompt?.suppressRuntimeContext?.();
   const timeContext = createTimeContext({ ctx, log });
   timeContext.install();
 
@@ -51,7 +54,7 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
 
   const definitions = createTools({ knowledge, va, timeContext, log, config, attachments:()=>ctx.get('attachments'), approval:()=>ctx.get('approval'), filePolicy:()=>ctx.get('sandboxPolicy') });
   ctx.effect(() => definitions.dispose);
-  for (const definition of guidedTools(definitions, knowledge, definitions.infoContracts)) {
+  for (const definition of guidedTools(definitions, knowledge, manuals, definitions.infoContracts)) {
     const dispose = ctx.tools.register(definition);
     if (typeof dispose === 'function') ctx.effect(() => dispose);
   }

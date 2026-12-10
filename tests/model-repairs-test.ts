@@ -26,6 +26,35 @@ const invalid=rejected(grouped,refusal,'a.name');
 assert.equal(invalid.code,'model-grouping');assert.match(invalid.reason!,/已经按身份分组/);
 assert.match(invalid.suggestion!,/保留记录粒度/);
 assert(!invalid.suggestion!.includes('group_by_identity(a)'),'Do not advise repeating an existing grouping');
+
+const dataset=model.datasets['demo::DeviceKpi'];
+const tenant=dataset.members.tenant_id;
+const nullableKeyModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
+ ...dataset,members:{...dataset.members,tenant_id:{
+  ...tenant,type:{kind:'option' as const,inner:tenant.type},
+  capabilities:{projectable:true,groupable:true,filters:[],orderable:true}
+ }}
+}}};
+const nullableGroup='data result=query_remote! {let a=from(demo::DeviceKpi);let g=a |> filter(is_some(a.tenant_id)) |> group_by({owner:a.tenant_id});g |> project({owner:g.owner,n:count()})};answer tree! {Answer []};';
+const [nullableFinding]=analyze(nullableGroup,nullableKeyModel).diagnostics;
+assert.equal(nullableFinding.code,'model-filter-operation');
+assert.equal(nullableGroup.slice(nullableFinding.at,nullableFinding.end),'is_some(a.tenant_id)');
+assert.match(nullableFinding.suggestion!,/owner: deny_none\(a\.tenant_id\)/);
+for(const unrelated of [
+ nullableGroup.replace('is_some','is_none'),
+ nullableGroup.replace('owner:a.tenant_id','owner:a.device_id'),
+ nullableGroup.replace('is_some(a.tenant_id)','is_some(a.tenant_id) || a.name == "A"'),
+]){
+ const [finding]=analyze(unrelated,nullableKeyModel).diagnostics;
+ assert.equal(finding.code,'model-filter-operation');
+ assert.equal(finding.suggestion,undefined);
+}
+
+const missingGroup='data result=query_remote! {let a=from(demo::DeviceKpi);a |> project({n:count()})};answer tree! {Answer []};';
+const [aggregateFinding]=analyze(missingGroup,model).diagnostics;
+assert.equal(aggregateFinding.code,'remote-aggregate-group-by');
+assert.equal(missingGroup.slice(aggregateFinding.at,aggregateFinding.end),'count()');
+assert.match(aggregateFinding.suggestion!,/group_by\(\{\}\)/);
 const optional='data picked:Option(demo::TenantId)=None;data result=query_remote! {let a=from(demo::DeviceKpi);let filtered=a |> filter(a.name == "A") |> filter(a.tenant_id == picked);let output=filtered |> project({name:a.name});output |> order_by(asc(output.name)) |> top(5)};answer tree! {Answer []};';
 const parameter=rejected(optional,'Nullable filter parameter requires explicit unwrap_or!(comparison, False) or True','a.tenant_id == picked');
 assert.equal(parameter.code,'model-optional-predicate');

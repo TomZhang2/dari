@@ -16,7 +16,6 @@ export const DEFAULTS = {
   queryTimeoutMs: 30000,
   queryMaxRows: 200,
   requireRunApproval: false,
-  disableLocalQuery: true,
 };
 
 /** 工作区 dari.json 里插件认得的声明。 */
@@ -29,11 +28,11 @@ export interface DataSeerDeclaration {
   queryTimeoutMs?: number;
   queryMaxRows?: number;
   requireRunApproval?: boolean;
-  disableLocalQuery?: boolean;
 }
 
 /** 部署 profile 的默认设置与宿主集成配置（VA 配置见 src/va.ts）。 */
 export interface PluginConfig extends DataSeerDeclaration {
+  enableLocalQuery?: boolean;
   /** `dialect` 缺省由 `postgresEnv` 推导；`uqlExecutor` 是导出 openUqlExecutor 的模块路径，供 uql 方言执行 */
   dari?: { service?:string; integration?:string; postgresEnv?:string; maxConcurrentExecutions?:number; dialect?:RemoteDialect; uqlExecutor?:string };
   vocabularyHelper?: boolean;
@@ -51,7 +50,7 @@ export interface Settings {
   queryTimeoutMs: number;
   queryMaxRows: number;
   requireRunApproval: boolean;
-  disableLocalQuery: boolean;
+  enableLocalQuery: boolean;
   workspaceRoot: string;
   workspaceFile: string;
 }
@@ -109,6 +108,14 @@ export function workspaceRootFor(exec: WorkspaceProbe | undefined): { root: stri
   );
 }
 
+/** 计算权限由插件统一提供给执行和手册。 */
+export function localQueryEnabled(config: PluginConfig | undefined): boolean {
+  const enabled = config?.enableLocalQuery;
+  if (enabled === undefined) return false;
+  if (typeof enabled !== 'boolean') throw new Error('enableLocalQuery must be boolean');
+  return enabled;
+}
+
 /** 把一个工作区解析成一份运行设置。缺 domain / model 时报错并给出补法。 */
 export function resolveSettings(root: string, config: PluginConfig | undefined): Settings {
   const workspace = loadWorkspaceConfig(root);
@@ -119,6 +126,7 @@ export function resolveSettings(root: string, config: PluginConfig | undefined):
     ...DEFAULTS,
     ...Object.fromEntries(Object.entries(config ?? {}).filter(([key, value]) => Object.hasOwn(DEFAULTS, key) && value !== undefined)),
     ...declared,
+    enableLocalQuery: localQueryEnabled(config),
     domain: workspace.declaration.domain ?? config?.domain ?? '',
     model: workspace.model ?? config?.model ?? '',
     dataFile: workspace.dataFile ?? config?.dataFile,
@@ -127,7 +135,6 @@ export function resolveSettings(root: string, config: PluginConfig | undefined):
   };
   // 部署的执行审批策略由管理员控制。
   if(config?.requireRunApproval!==undefined)settings.requireRunApproval=config.requireRunApproval;
-  if(typeof settings.disableLocalQuery!=='boolean')throw new Error('disableLocalQuery must be boolean');
   if(typeof settings.requireRunApproval!=='boolean')throw new Error('requireRunApproval must be boolean');
   const missing: string[] = [];
   if (typeof settings.domain !== 'string' || settings.domain.length === 0) missing.push('domain');

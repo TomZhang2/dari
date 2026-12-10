@@ -50,7 +50,7 @@ pnpm test
 
 ## 手册维护
 
-固定前缀按 workflow.md、dari.md、rules.md 顺序组成，与 dari_read 读取同源；纪律始终位于末段。图表分册按需读取。变更语法时同步语言实现、手册、样例及 tree-sitter-dari，维护细则见 [help/README.md](src/help/README.md)。
+dari-work 载入工作方法、技术总览和工作纪律。使用 dari_kg_info 点读分册。部署可在插件配置中设置 enableLocalQuery，默认 false。变更语法时同步语言实现、手册、样例及 tree-sitter-dari，维护细则见 [help/README.md](src/help/README.md)。
 
 DARI 位于 `vendors/dari` Git submodule，父仓提交固定其精确版本。插件通过 link 使用 submodule 的 dari-core；构建先编译同一版本的 core 与 dari，再生成自包含运行包。产物记录 DARI 提交，不依赖相邻源码仓库。升级时先更新 submodule 指针，完成集成验收后与适配改动一起提交。
 

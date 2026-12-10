@@ -124,7 +124,7 @@ function unionEditor(method:string,source:string,at:number):any{
  return unionServer.handle('textDocument/'+method,{textDocument:{uri},position:positionAt(source,at)});
 }
 const editorItems=unionEditor('completion','',0).items.map((item:{label:string})=>item.label);
-for(const label of ['pivot','include_empty','truncate','truncate_per','device_count','calendar_period',unionSymbol,castType])assert(editorItems.includes(label),label);
+for(const label of ['pivot','include_empty','truncate','truncate_per','count','calendar_period',unionSymbol,castType])assert(editorItems.includes(label),label);
 assert(!editorItems.includes('take'));
 const unionSource=(members:string)=>'data rows=query_remote! {let d=from('+unionSymbol+members+');d |> project({name:d.})};answer tree! {Answer []};';
 for(const [members,expected] of [['','Option(String)'],[', demo::DeviceKpi','String'],[', demo::SECOND',undefined]]){

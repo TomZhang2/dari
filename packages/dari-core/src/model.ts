@@ -43,6 +43,7 @@ export type QueryOperation =
     {kind:'filter';predicate:QueryExprType} |
     {kind:'project';value:QueryExprType} |
     {kind:'top_per';countRows?:boolean;keys:string[];terms:{direction:'Asc'|'Desc';column:string}[];count:number} |
+    {kind:'lookup_identity';identity:string;domain:string;label:string} |
     {kind:'order_by';terms:{direction:'Asc'|'Desc';value:QueryExprType}[]} |
     {kind:'take';count:number} |
     {kind:'count_distinct';column:string} |
@@ -50,7 +51,7 @@ export type QueryOperation =
 // This is the dependent query type passed to the model's semantic checker.
 export type IntentType = {kind:'query';nodes:NodeType[];root:number;branches?:IntentType[];regroup?:boolean;pair?:{left:number;right:number};steps:(QueryOperation&{id:string})[]};
 export type ProofReceipt={contractId:string;inputDigest:string;consumedStepIds:string[]};
-export type ModelShape = {element:Type;container:'table'|'option';maxRows?:number;pivot?:PivotOptions};
+export type ModelShape = {element:Type;container:'table'|'option';maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions};
 export type CheckedIntent = ModelShape & {plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
 export type ResultColumn = {name:string;type:string;nullable:boolean};
 export type VirtualSubDataset = {
@@ -166,6 +167,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'group_by_identity':body={node:intent.nodes[step.node].id};break;
                 case 'take':body={count:step.count};break;
                 case 'count_distinct':body={column:step.column};break;
+                case 'lookup_identity':body={identity:step.identity,domain:step.domain,label:step.label};break;
                 case 'include_empty':case 'take_opt':body={};break;
                 case 'pivot':body=mark(step.options,step.options);break;
                 default:throw Error('Unsupported model operation '+(step as {kind:string}).kind);

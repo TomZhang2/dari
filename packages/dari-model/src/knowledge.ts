@@ -45,10 +45,11 @@ export interface Knowledge {
   dispose(): void;
 }
 
-export function createKnowledge({ ctx, log, config }: {
+export function createKnowledge({ ctx, log, config, skillContent }: {
   ctx: PluginContext;
   log: LogFn;
   config: PluginConfig | undefined;
+  skillContent?: string;
 }): Knowledge {
   // 插件不认识模型：设置与 wasm 宿主都在**第一次用到某个工作区**时按部署默认值及工作区覆盖惰性建立；
   // 一个进程里可以有任意多个工作区，互不影响。
@@ -76,12 +77,12 @@ export function createKnowledge({ ctx, log, config }: {
   };
 
   // 技能服务是可选依赖（ctx.get 取），加载时它可能还没起来，所以第一次工具调用会再试一次。
-  const registerSkill = createSkillRegistration(ctx, log);
-  registerSkill();
+  const registerSkill = skillContent ? createSkillRegistration(ctx, log, skillContent) : undefined;
+  registerSkill?.();
 
   /** 每个工具的入口动作：由**会话**定位工作区，再拿到（或惰性建立）它的运行环境。 */
   const ensureWorkspace = (exec: WorkspaceProbe | undefined, inherited?: PluginConfig): WorkspaceEntry => {
-    registerSkill(); // 加载时技能服务若还没起来，这里补上（已注册则是空操作）
+    registerSkill?.(); // 加载时技能服务若还没起来，这里补上（已注册则是空操作）
     const { root, from } = workspaceRootFor(exec);
     const settings = resolveSettings(root, inherited ?? config);
     const existing = workspaces.get(root);

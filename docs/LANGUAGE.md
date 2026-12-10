@@ -52,9 +52,13 @@ data topname = query_remote! {
 
 同一模型的多个远端分支可以各自筛选、投影，再在一个 `query_remote!` 中用 `a |> union_all(b)` 合并。分支使用同名、同序、业务类型一致的列，可以用固定标量区分来源。合并保留重复行，任一分支可空的列在结果中也可空。合并后按结果列统一排序，再用 `top(N)` 或 `truncate(N)` 限制返回行数。`truncate(N)` 的总数覆盖所有分支的完整结果。 如需按同一业务身份统计，可直接用 `merged |> count_distinct(merged.device_id)` 结束远端查询。它跨所有分支去重，忽略空值，并返回一行 `{count: Int}`。
 
-跨设备域按关联实体合并时，各分支可通过 `connect` 投影同一目标数据集的相同成员，例如站点 ID 和名称。模型会检查关联路径、行粒度和投影是否一致。
+跨数据集按关联实体合并时，各分支可通过 `connect` 投影同一目标数据集的相同成员，例如站点 ID 和名称。模型会检查关联路径、行粒度和投影是否一致。
 
 合并后可用 `group_by({}) |> project({mean: avg(merged.value)})` 在远端计算整体均值，也可以提供分组键计算各组均值。`avg` 对每组的非空输入行等权计算，保留业务类型的均值结果类型。整组没有有效值时返回 `None`。
+
+远端也可以直接对模型源写 `group_by({key: row.field})`，再用 `project({key: grouped.key, n: count()})` 输出分组列与聚合值。`count()` 统计当前组的输入行数，`count(列)` 统计该列非空的输入行。投影保留完整分组键时，模型检查结果给出 `keyColumns`；`[]` 表示整个结果至多一行。结果键的唯一性和返回行数的上界分别检查。
+
+在模型发布了带域的解析身份时，可以对有界排名结果写 `ranked |> lookup_identity(ranked.id, ranked.domain, "name")`。模型检查两列是否来自该身份及其域，并检查身份目标的台账键。查询保留原排名和行数，未找到台账名称时返回 `None`。
 
 远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `unwrap_or!(row.status in [...], False)` 表达空值不匹配。
 
@@ -66,7 +70,8 @@ data topname = query_remote! {
 ```dari
 data class_rows = query_remote! {
     let a = from(demo::Items);
-    let output = project({cls:a.category,total:a.count});
+    let grouped = a |> group_by({cls: a.category});
+    let output = grouped |> project({cls: grouped.cls, total: count()});
     output |> order_by(desc(output.total))
 };
 

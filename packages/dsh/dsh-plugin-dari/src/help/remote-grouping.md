@@ -1,0 +1,22 @@
+# 远端分组和显式聚合
+
+用 `group_by({...})` 声明分组键，再在 `project` 中用 `count()`、`count(列)`、`count_if(条件)`、`avg(列)`、`min(列)` 或 `max(列)` 计算。空键 `group_by({})` 聚合全部匹配行。`count()` 统计输入行，`count(列)` 统计非空值。`count_if` 比较输入列和同类型参数，可空比较用 `unwrap_or!(比较式, False)`。排序和限行作用于聚合结果。
+
+```dari
+data rows = query_remote! {
+    let a = from(demo::Items);
+    let grouped = a |> group_by({category: a.category});
+    let output = grouped |> project({category: grouped.category, total: count()});
+    output |> order_by(asc(output.category)) |> top(10)
+};
+```
+
+在同一个 `query_remote!` 中，已投影的分组结果也可以接 `group_by` 和 `project`，再排序限行。例如先投影每台设备的自然日和日均值，再按设备分组，用 `avg(grouped.daily_rate)` 对日均值取等权平均，最后 `order_by(...)` 接 `top(5)`。若要统计有效日数，在第一次分组前筛掉空采样。 分组投影也支持 `count_distinct(grouped.column)`，按组对已投影的列去重计数，忽略空值。
+
+## 按整体均值筛选投影结果
+
+在同一个远端查询里，先投影每个设备的窗口均值为 `rows.cpu`，再写 `rows |> filter(rows.cpu > avg(rows.cpu)) |> order_by(desc(rows.cpu), asc(rows.id)) |> top(100)`。阈值使用同一份投影结果，空值不参与均值计算，阈值为空时没有匹配行。需要总数时可用 `truncate(n)`。
+
+远端投影后的相对筛选可用 `rows |> filter(rows.value > avg(rows.value, rows.device_id))`。第二个参数是分区键，比较后仍保留原行。先投影到业务比较所需的粒度，再计算分区均值。
+
+按主体统计关联子项且需要保留无匹配主体时，保留可选关联产生的空行，对子项身份使用 `count(列)`。按业务要求去重时使用 `count_distinct(列)`。
