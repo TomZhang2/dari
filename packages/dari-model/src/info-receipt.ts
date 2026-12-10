@@ -1,4 +1,4 @@
-import {memberDirectory} from './member-directory.ts';
+import {memberDirectory,type DirectoryMember} from './member-directory.ts';
 import {isDeepStrictEqual} from 'node:util';
 import type {RenderBlock} from './host.ts';
 import type {readPoints} from './point-knowledge.ts';
@@ -68,6 +68,9 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
 /** Preserve exact definitions, presenting only nonredundant public metadata. */
 export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoints> & {manuals?: {id:string; title:string; body:string}[]}}):RenderBlock[]{
   const sections:string[]=[];
+  const datasets = new Map(value.data.items
+    .filter(item => item.kind === 'Dataset' && item.dari?.dataset && item.dari.available !== false)
+    .map(item => [item.id, item]));
   const addManual = (manual: {id:string; title:string; body:string}) =>
     sections.push(`## ${manual.title}
 
@@ -77,7 +80,7 @@ ${manual.body}`);
   const literal=(v:unknown)=>JSON.stringify(v);
   for(const item of value.data.items){
     const c=item.dari;
-    const heading=item.requestedSymbol??(c?.dataset&&c?.symbol?(c.rowType??c.dataset)+'::'+c.symbol:c?.symbol??c?.typeSymbol??c?.dataset??item.id);
+    const heading=(item.kind==='Dataset'?c?.dataset:undefined)??item.requestedSymbol??(c?.dataset&&c?.symbol?(c.rowType??c.dataset)+'::'+c.symbol:c?.symbol??c?.typeSymbol??c?.dataset??item.id);
     if(item.kind==='AbstractDatasetUnion'){
       sections.push([`## ${heading} · AbstractDatasetUnion`,'',
         ...(item.facts.rowType?['`'+heading+' : AbstractDatasetUnion('+item.facts.rowType+')`','']:[]),
@@ -100,19 +103,38 @@ ${manual.body}`);
       const description=item.doc?.trim()||facts.description||facts.doc;
       const label=description||item.names?.[0]||(item.kind==='Dataset'?'可查询数据集。':undefined);
       const details:string[]=[];
+      let directory:string[]=[];
       if(item.kind==='Dataset'){
         const parent=facts.virtualSubDataset;
         const datasetType=parent?.rowType?'VirtualSubDataset('+parent.rowType+')':c.rowType?'Dataset('+c.rowType+')':undefined;
         if(datasetType)details.push('`'+c.dataset+' : '+datasetType+'`');
         const predicateText=({member,equals}:{member:string;equals:string})=>'`'+member+' == '+equals+'`';
         if(parent)details.push('- VirtualSubDataset 的父数据集为 `'+(parent.parentSymbol??parent.parent)+'`，筛选条件为 '+predicateText(parent.predicate));
-        for(const child of facts.virtualSubDatasets??[])
-          details.push('- VirtualSubDataset 子集 `'+(child.datasetSymbol??child.dataset)+'` 的筛选条件为 '+predicateText(child.predicate));
+        for(const child of facts.virtualSubDatasets??[]){
+          const subset=datasets.get(child.dataset)?.facts.virtualSubDataset;
+          const predicateShown=subset?.parent===item.id && isDeepStrictEqual(subset.predicate,child.predicate);
+          details.push('- VirtualSubDataset 子集 `'+(child.datasetSymbol??child.dataset)+'`'+
+            (predicateShown?'':'，筛选条件为 '+predicateText(child.predicate)));
+        }
         if(facts.abstractDatasetUnions?.length)
           details.push('- 所属 AbstractDatasetUnion '+facts.abstractDatasetUnions.map((id:string)=>'`'+id+'`').join('、'));
 
         if(facts.kind==='Event')details.push('每行是一条事件记录。');
         if(facts.clock&&facts.kind==='Event')details.push('时间口径为事件发生时间。');
+
+        const members: DirectoryMember[] = c.members??[];
+        const parentCard=parent&&datasets.get(parent.parent);
+        const parentMembers: DirectoryMember[] = parentCard?.dari.members??[];
+        const parentBySymbol=new Map(parentMembers.map(member=>[member.symbol,member]));
+        const differences=members.filter(member=>!isDeepStrictEqual(parentBySymbol.get(member.symbol),member));
+        const sharedCount=members.length-differences.length;
+        if(sharedCount){
+          const memberSymbols=new Set(members.map(member=>member.symbol));
+          const absent=parentMembers.filter(member=>!memberSymbols.has(member.symbol)).map(member=>'`'+member.symbol+'`');
+          details.push('- '+sharedCount+' 个同名同契约成员见父数据集 `'+parentCard.dari.dataset+'`，引用时使用当前数据集的行类型。');
+          if(absent.length)details.push('- 父数据集独有成员 '+absent.join('、'));
+        }
+        directory=memberDirectory(c.rowType??c.dataset,differences,3);
       }
       if(item.kind==='Measure' && facts.sampling && facts.aggregate==='Avg' && item.origin?.length===1 && item.origin[0].kind==='dimension'){
         details.push('按实际采样时刻绘图时，投影逐点观测成员 `'+item.origin[0].symbol+'` 与采样时间。');
@@ -127,7 +149,7 @@ ${manual.body}`);
         :declaration.map(line=>'- '+line.replace(/^# /,''));
       sections.push([`## ${heading}`,...(label?['',String(label)]:[]),...(details.length?['',...details]:[]),
         ...(body.length?['',...body]:[]),
-        ...(item.kind==='Dataset'&&c?.dataset&&c.members?.length?['',...memberDirectory(c.rowType??c.dataset,c.members,3)]:[])].join('\n'));
+        ...(directory.length?['',...directory]:[])].join('\n'));
       continue;
     }
     const lines=[`## ${heading}`,'',`- kind: ${item.kind}`];

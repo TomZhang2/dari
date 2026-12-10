@@ -28,6 +28,27 @@ assert.match(invalid.suggestion!,/保留记录粒度/);
 assert(!invalid.suggestion!.includes('group_by_identity(a)'),'Do not advise repeating an existing grouping');
 
 const dataset=model.datasets['demo::DeviceKpi'];
+const identityAggregate='data result=query_remote! {let a=from(demo::DeviceKpi);let g=a |> group_by_identity(a);let rows=g |> project({n:count(),peak:max(a.device_id)});rows |> order_by(desc(rows.n)) |> top(5)};answer tree! {Answer []};';
+assert.equal(analyze(identityAggregate,model).diagnostics[0].code,'identity-aggregate-key');
+let checkedIdentity=false;
+const identityModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
+ ...dataset,identityKeys:['tenant_id','device_id'],
+}},check_type(intent){
+ const [source]=intent.branches??[];
+ assert(source);
+ assert.deepEqual(intent.steps.map(step=>step.kind),['group_by','project','order_by','take']);
+ const keys=intent.steps[0];
+ const input=source.steps[0];
+ assert(keys.kind==='group_by'&&keys.value.kind==='record');
+ assert.equal(Object.keys(keys.value.fields).length,2);
+ assert(input.kind==='project'&&input.value.kind==='record');
+ assert.deepEqual(Object.values(input.value.fields).slice(0,2).map(value=>
+  value.kind==='member'?value.member.symbol:undefined),['tenant_id','device_id']);
+ checkedIdentity=true;
+ throw new Error('test stops after checking the translated plan');
+}};
+analyze(identityAggregate,identityModel);
+assert(checkedIdentity);
 const tenant=dataset.members.tenant_id;
 const nullableKeyModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
  ...dataset,members:{...dataset.members,tenant_id:{

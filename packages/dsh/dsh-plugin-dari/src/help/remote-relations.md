@@ -21,10 +21,10 @@ data matched = query_remote! {
 ```dari
 data rows = query_remote! {
     let linked = from(demo::Items).as!(a)
-        |> connect(demo::relations::item_of_group).as!(b);
+        |> connect(deny_none(demo::relations::item_of_group)).as!(b);
     let output = linked |> project({item:a.name,group:b.name});
     output |> order_by(asc(output.item)) |> top(10)
 };
 ```
 
-关联依赖完整范围时，先在远端按目标身份收窄范围，再查该身份的采样极值。若用最新采样判阈值，应先选每个实体的最新行，再筛阈值，最后限行。提前截断关联输入会漏匹配，左连接补出的空值也可能只是该行没有取回。
+关联依赖完整范围时，先在远端按目标身份收窄范围，再查该身份的采样极值。若用最新采样判数值阈值，应先用 `top_per` 选每个实体的最新行，再比较投影出来的数值列，最后排序和限行。可空比较用 `unwrap_or!(比较式, False)` 排除无有效值的行。提前截断关联输入会漏匹配，左连接补出的空值也可能只是该行没有取回。

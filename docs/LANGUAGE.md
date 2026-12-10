@@ -58,7 +58,7 @@ data topname = query_remote! {
 
 远端也可以直接对模型源写 `group_by({key: row.field})`，再用 `project({key: grouped.key, n: count()})` 输出分组列与聚合值。`count()` 统计当前组的输入行数，`count(列)` 统计该列非空的输入行。投影保留完整分组键时，模型检查结果给出 `keyColumns`；`[]` 表示整个结果至多一行。结果键的唯一性和返回行数的上界分别检查。
 
-在模型发布了带域的解析身份时，可以对有界排名结果写 `ranked |> lookup_identity(ranked.id, ranked.domain, "name")`。模型检查两列是否来自该身份及其域，并检查身份目标的台账键。查询保留原排名和行数，未找到台账名称时返回 `None`。
+在模型发布了带域的解析身份时，可对分组结果写 `rows |> lookup_identity(rows.id, rows.domain, "name")`。模型检查两列是否来自该身份及其域，并检查身份目标的台账键。查询保留原排名和行数，未找到台账名称时返回 `None`。可在补名后按结果列排序并用 `top` 或 `truncate` 限制最终返回行数。
 
 远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `unwrap_or!(row.status in [...], False)` 表达空值不匹配。
 

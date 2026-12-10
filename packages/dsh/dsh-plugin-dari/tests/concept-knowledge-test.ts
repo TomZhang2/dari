@@ -33,6 +33,15 @@ assert.throws(()=>discoverOne(graph,{entity:'Device',member:[],value:[]}),/provi
 assert.throws(()=>discoverOne(graph,{entity:'Device',member:['cpu'],scope:['datasets']}),/accepts/);
 assert.throws(()=>discoverOne(graph,{entity:'Device',member:['cpu'],value:null}),/value/);
 assert.match(renderConcepts({}, {data:{queries:[combined]}})[0].text,/- measure datasets\/device\/measures\/cpu_mean: /);
+const decorated=renderConcepts({}, {
+ data:{queries:[combined]},
+ contracts:{'datasets/device/measures/cpu_mean':{
+  dataset:'test::DEVICE',symbol:'cpu_mean',type:'Float',
+  capabilities:{projectable:true,groupable:false,filters:['Gt'],orderable:true},
+ }},
+})[0].text;
+assert.match(decorated,/`cpu_mean: Float` · 可筛选、可排序/);
+assert.doesNotMatch(decorated,/可分组/);
 const many=structuredClone(graph);
 for(let i=0;i<15;i++){
  (many.datasets.device.fields as any)['cpu'+i]={};

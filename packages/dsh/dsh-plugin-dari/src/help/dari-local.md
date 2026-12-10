@@ -9,7 +9,7 @@ data top = query_local! {
 };
 ```
 
-可组合 filter、group_by、project、order_by、take、take_opt、distinct()。投影前的筛选针对源数据；投影后的筛选针对已聚合或已映射的结果，编译器保留这个顺序。新投影结果用新的 let 名称绑定。紧随投影的排序也可引用该阶段未输出的源字段。group_by 后必须 project 消费分组，分组投影使用 `count`、`sum`、`avg`、`min` 或 `max`。
+可组合 filter、group_by、project、order_by、top、truncate、take_opt、distinct()。投影前的筛选针对源数据；投影后的筛选针对已聚合或已映射的结果，编译器保留这个顺序。新投影结果用新的 let 名称绑定。紧随投影的排序也可引用该阶段未输出的源字段。group_by 后必须 project 消费分组，分组投影使用 `count`、`sum`、`avg`、`min` 或 `max`。
 
 局部计划绑定不可变：`let g = r |> group_by({category: r.category});` 后，从 `g |> project({category: g.category, n: count()})` 消费分组结果。全表计数直接使用 `r |> project({n: count()})`。
 
@@ -25,7 +25,7 @@ data overlap = query_local! {
 };
 ```
 
-`semi_join` 用 EXISTS 保留匹配的左侧行，`anti_join` 用 NOT EXISTS 保留未匹配的左侧行，右侧重复不放大结果；上例继承 left_rows 的十行上界，无需重复 take。`join` 和 `left_join` 的写法类似，例如 `a |> join(b, a.id == b.id)`，可继续串接；最终 project 命名输出字段。`union`、`union_all`、`intersect` 和 `except` 写为 a |> intersect(b) 等，要求一致的字段名、业务类型及可空性。top_per({group:r.group},desc(r.value),n) 在各组内按指定顺序取前 N。
+`semi_join` 用 EXISTS 保留匹配的左侧行，`anti_join` 用 NOT EXISTS 保留未匹配的左侧行，右侧重复不放大结果；上例继承 left_rows 的十行上界，无需重复限行。`join` 和 `left_join` 的写法类似，例如 `a |> join(b, a.id == b.id)`，可继续串接；最终 project 命名输出字段。`union`、`union_all`、`intersect` 和 `except` 写为 a |> intersect(b) 等，要求相同的字段名和基础业务类型。top_per({group:r.group},desc(r.value),n) 在各组内按指定顺序取前 N。
 
 本地、远端均支持一次调用中的多键排序：`output |> order_by(desc(output.rank), asc(output.name)) |> top(10)`，按参数顺序决定优先级，不需要拼接复合数字键。显示值相同不证明底层值完全相同；确定性破除并列可追加稳定身份键。
 

@@ -14,7 +14,7 @@ import {primaryCodecs} from '@local/dari-core/codecs';
 import type {ModelDialect} from './dialect.ts';
 
 type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:string;storage:string;nullable:boolean;sum_source?:string|null}&Partial<import("../../dari-core/src/model.ts").MemberCapabilities>;
-type WireDataset={id:string;symbol:string;row_type?:string|null;members:WireMember[]};
+type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:string[]|null;identity_attributes?:string[]|null;members:WireMember[]};
 type WireTemplate={pivot_rank?:Pick<WireTemplate,'sql'|'bindings'|'union_branches'>|null;union_branches?:Pick<WireTemplate,'sql'|'bindings'|'union_branches'>[]|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string})[];max_rows:number|null;key_columns?:string[]|null};
 export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     accessSync(artifact);
@@ -101,7 +101,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             members[m.symbol]={capabilities,sumSource:m.sum_source??undefined,kind:m.kind,id:m.id,symbol:m.symbol,owner:item.id,type:m.nullable?{kind:'option',inner:type}:type};
         }
         if(Object.hasOwn(datasets,item.symbol))throw Error('Ambiguous published Dataset '+item.symbol);
-        datasets[item.symbol]={kind:'dataset',id:item.id,symbol:item.symbol,rowType:item.row_type??undefined,members};
+        datasets[item.symbol]={kind:'dataset',id:item.id,symbol:item.symbol,rowType:item.row_type??undefined,identityKeys:item.identity_keys??undefined,identityAttributes:item.identity_attributes??undefined,members};
     }
     const castTargets = new Map<string, NonNullable<ModelCheckPort['castTargets']> extends ReadonlyMap<string,infer Target> ? Target : never>();
     for(const {target,source,dimensions,measures} of contract.cast_targets??[]){

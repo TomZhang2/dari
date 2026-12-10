@@ -1,5 +1,5 @@
 import {lowerAbstractUnion} from './abstract-union.ts';
-import type {RelationSymbol} from './model.ts';
+import type {DatasetSymbol,RelationSymbol} from './model.ts';
 import {SourceOffsets,type SourceEvidence} from './source.ts';
 import {builtinComponents,commonAttributes,componentContract,type ComponentContract} from './components.ts';
 import {calendarTypes,calendarFunctions} from './calendar.ts';
@@ -404,6 +404,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      reason:ops.length?memberName+' 支持的筛选操作为 '+ops.join('、'):memberName+' 未发布筛选操作',
      suggestion:ops.length?'根据业务口径选择该成员支持的操作，或查找支持所需操作的成员':'查找支持该筛选口径的已发布成员'});
    }
+  }
+  const unorderedEnum=/^Enum (.+) has no declared business ordering$/.exec(message);
+  if(unorderedEnum){
+   const logical=unorderedEnum[1];
+   const type=Object.values(model?.types??{}).find(type=>type.modelLogical===logical);
+   return new Fault('Enum '+(type?show(type):logical)+' has no declared business ordering',focus?.start??query.at,{
+    stage:'model',code:'business-ordering',end:focus?.end,
+    reason:'该枚举未声明业务顺序。',
+    suggestion:'按题目指定的指标或已发布的稳定键排序。'
+   });
   }
   if(/no declared business ordering/.test(message))for(const step of intent.steps)if(step.kind==='order_by')for(const term of step.terms){
    const value=term.value,expr=value.kind==='output'?intent.steps.flatMap(s=>s.kind==='project'&&s.value.kind==='record'?[s.value.fields[value.name]]:[])[0]:value;
@@ -862,6 +872,63 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    else if(node.k==='unary')visitEditorRefs([node.value],observe);
   }
  }
+ function expandIdentityAggregates(query:Node):Node {
+  if(query.branches||query.start.k==='call'&&query.start.name==='pair')return query;
+  const projectIndex=query.steps.findIndex((step:Node)=>step.name==='project');
+  const project:Node|undefined=query.steps[projectIndex];
+  const record=project?.args[0];
+  if(record?.k!=='object')return query;
+  const isAggregate=(value:Node):boolean=>value.k==='call'
+   ?['count','count_if','count_distinct','sum','avg','min','max'].includes(value.name)
+   :value.k==='binary'&&(isAggregate(value.left)||isAggregate(value.right));
+  if(!record.fields.some((field:Node)=>isAggregate(field.value)))return query;
+  let first=projectIndex;
+  while(first>0&&query.steps[first-1].name==='group_by_identity')first--;
+  if(first===projectIndex)return query;
+
+  const grouping:Node[]=query.steps.slice(first,projectIndex);
+  const identities=new Map<string,{argument:Node;dataset:DatasetSymbol}>();
+  for(const step of grouping){
+   const [argument]=step.args;
+   const alias=argument?.k==='ref'&&argument.path.length===1?argument.path[0]:undefined;
+   const binding=query.bindings.find((binding:Node)=>binding.name===alias);
+   const dataset=binding?.value.args?.[0]?.path?.[0]&&findDataset(model!,binding.value.args[0].path[0]);
+   if(step.args.length!==1||typeof alias!=='string'||!dataset||identities.has(alias))return err(step,'group_by_identity requires a unique bound model node');
+   if(!dataset.identityKeys?.length)return err(argument,'Model identity keys are unavailable for explicit aggregation',{
+    code:'identity-aggregate-key',end:argument.end,
+    reason:'模型未发布可完整投影的身份键。',
+    suggestion:'若模型发布了符合题意的分组字段，可在 group_by 中显式声明这些字段。'
+   });
+   identities.set(alias,{argument,dataset});
+  }
+
+  const keys=new Map<string,Node>();
+  const addKey=(value:Node):string=>{
+   const path=value.path.join('.');
+   let field=keys.get(path);
+   if(!field){
+    field={k:'field',name:'identity_key_'+keys.size,value,at:value.at,end:value.end};
+    keys.set(path,field);
+   }
+   return field.name;
+  };
+  for(const [alias,{argument,dataset}] of identities){
+   for(const member of dataset.identityKeys!){
+    addKey({...argument,path:[alias,member]});
+   }
+  }
+  const fields=record.fields.map((field:Node)=>{
+   const value=field.value;
+   if(value.k!=='ref'||value.path.length!==2)return field;
+   const identity=identities.get(value.path[0]);
+   if(!identity)return field;
+   if(!keys.has(value.path.join('.'))&&!identity.dataset.identityAttributes?.includes(value.path[1]))return field;
+   return {...field,value:{...value,path:['out',addKey(value)]}};
+  });
+  const group={...grouping[0],name:'group_by',args:[{...record,fields:[...keys.values()]}]};
+  return {...query,steps:[...query.steps.slice(0,first),group,
+   {...project,args:[{...record,fields}]},...query.steps.slice(projectIndex+1)]};
+ }
  function modelQuery(n:Node,parameters:Node[],sourceGroupKeys:readonly Node[]=[]):IntentType {
   if(!model)err(n,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'当前只完成本地检查，远端结果类型尚未由模型证明',suggestion:'配置实现 ModelCheckPort 的集成模块，再进行完整检查'});
   n=lowerAbstractUnion(n,model!,(alias,rootType)=>{
@@ -874,6 +941,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(type)p.references.push({at:ref.at,path:ref.displayPath??ref.path,type,rootType});
    });
   });
+  n=expandIdentityAggregates(n);
   const groupIndex: number=n.branches?-1:n.steps.findIndex((step:Node)=>step.name==='group_by');
   let groupKeys:readonly Node[]=[];
   if(groupIndex>=0){
@@ -953,12 +1021,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     });
     err(value,'Remote aggregate '+value.name+' requires an explicit group_by before project',{
      code:'remote-aggregate-group-by',end:value.end,
-     suggestion:'按题目口径用 group_by({键: 来源.字段}) 声明分组键，随后在 project 中计算。若需汇总全部匹配行，使用 group_by({})'
+     suggestion:'按题目口径用 group_by({键: 来源.字段}) 声明分组键，随后在 project 中计算。若需汇总全部匹配行，使用 group_by({})。参见 help/remote/grouping'
     });
    }
-   // Expressions independent of model rows are evaluated locally and sent as typed parameters.
-   if(value.k==='call'&&['to_datetime_utc','utc_bucket','calendar_bucket'].includes(value.name)&&!usesNode(value)){
-    const type=infer(value);return {kind:'parameter',index:parameters.push(value)-1,type};
+   // Pure scalar computations can be evaluated before the remote query.
+   if((value.k==='binary'&&['+','-','*','/','%'].includes(value.op)||
+       value.k==='unary'&&value.op==='-'||
+       value.k==='call'&&['to_datetime_utc','utc_bucket','calendar_bucket'].includes(value.name))&&!usesNode(value)){
+    return scalarParameter(value);
    }
    if(value.k==='literal')return {kind:'literal',value:value.value,type:scalar(value.literal)};
    if(value.k==='object'){
@@ -1056,8 +1126,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }
    if(value.k==='unary')return {kind:'unary',op:value.op,value:expression(value.value)};
    if(value.k==='call'&&['difference','ratio','growth_rate','contains','not_contains','starts_with','ends_with','is_some','is_none','unwrap_or'].includes(value.name))return {kind:'call',name:value.name,args:value.args.map(expression)};
-   function usesNode(v:Node):boolean{return v.k==='ref'&&aliases.has(v.path[0])||v.k==='call'&&v.args.some(usesNode)||v.k==='binary'&&(usesNode(v.left)||usesNode(v.right))||v.k==='unary'&&usesNode(v.value);}
+   function usesNode(v:Node):boolean{return v.k==='ref'&&(aliases.has(v.path[0])||v.path[0]==='out')||v.k==='call'&&v.args.some(usesNode)||v.k==='binary'&&(usesNode(v.left)||usesNode(v.right))||v.k==='unary'&&usesNode(v.value);}
    if(usesNode(value))err(value,'Computed model expression '+(value.name==='unwrap_or'?'unwrap_or!':value.name??value.k)+' cannot be a query parameter; use a published member or a supported remote expression. For display labels, project the source fields and use figure field mappings');
+   return scalarParameter(value);
+  }
+  function scalarParameter(value:Node):QueryExprType {
    const inferred=infer(value),base=present(inferred);
    const published=base.name&&sharedTypes[base.name]&&Object.values(model!.types??{}).find(t=>t.modelLogical&&same(t,base));
    const t=published?(inferred.kind==='option'?optional(published):published):inferred;
@@ -1144,7 +1217,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      fields[name]=step.name==='project'?aggregate(value):expression(value);
     }
     steps.push({kind:step.name==='group_by'?'group_by':'project',value:{kind:'record',fields}});
-   }else if(n.regroup&&step.name==='filter'){
+   }else if((n.regroup||steps.at(-1)?.kind==='top_per')&&step.name==='filter'){
     const [authored]=step.args;
     const wrapper=authored?.k==='call'&&authored.name==='unwrap_or'?authored:undefined;
     const predicate=wrapper?.args[0]??authored;
@@ -1202,7 +1275,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(step.args.length!==1||value.k!=='ref'||value.path.length!==1||!aliases.has(value.path[0]))err(step,'group_by_identity requires a bound model node');
     steps.push({kind:'group_by_identity',node:aliases.get(value.path[0])!});
    }else if((step.name==='top_per'||step.name==='truncate_per')){
-    if(pair||branches||steps.at(-1)?.kind!=='project')err(step,'Remote top_per requires a model projection immediately before it');
+    if(pair||!(steps.at(-1)?.kind==='project'||n.regroup&&branches&&steps.length===0))err(step,'Remote top_per requires a model projection immediately before it');
     const column=(value:Node)=>{
      const expr=expression(value);
      if(expr.kind!=='output')return err(value,'Remote top_per requires projected columns');
@@ -1282,17 +1355,20 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(id.kind==='output'&&kind.kind==='output')steps.push({kind:'lookup_identity',identity:id.name,domain:kind.name,label:label.value});
    }else if(step.name==='take_opt'){
     if(step.args.length)err(step,'take_opt accepts no arguments');
-    if(branches)err(step,'take_opt() is unavailable after remote regroup or union_all',{
-     suggestion:'整体聚合保留单行表。需要从多行结果取首行时，按业务口径排序后用 top(1)。'
+    if(branches&&!(n.regroup&&steps[0]?.kind==='group_by'&&steps[1]?.kind==='project'&&
+     (steps.length===2||steps.length===3&&steps[2].kind==='order_by')))err(step,'take_opt() requires a grouped projection or a model projection',{
+     suggestion:'需要从多行结果取首行时，按业务口径排序后用 top(1)。'
     });
     steps.push({kind:'take_opt'});
+   }else if(step.name==='distinct'&&branches){
+    steps.push({kind:'distinct'});
    }else if(step.name==='count_distinct'){
     const [value]=step.args;
     if(pair)err(step,'Remote count_distinct does not support pair results',{
      code:'remote-count-distinct-composition',end:step.end,
      suggestion:'若要对合并结果计数，先确认合并后的输入完整，再按业务身份去重并计数。'
     });
-    if(step.args.length!==1||value.k!=='ref'||value.path.length!==2||value.path[0]!=='out'||!(steps.at(-1)?.kind==='project'||branches&&steps.length===0)||step!==n.steps.at(-1))err(step,'Remote count_distinct requires a projected column and must end the query');
+    if(step.args.length!==1||value.k!=='ref'||value.path.length!==2||value.path[0]!=='out'||!(steps.at(-1)?.kind==='project'||branches&&(steps.length===0||steps.at(-1)?.kind==='distinct'))||step!==n.steps.at(-1))err(step,'Remote count_distinct requires a projected column and must end the query');
     steps.push({kind:'count_distinct',column:value.path[1]});
    }else if(step.name==='truncate'||step.name==='top'){
     if(step.args.length!==1||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_RESULT_ROWS)err(step,step.name+' requires a static integer 1..500');

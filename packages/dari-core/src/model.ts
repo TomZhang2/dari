@@ -9,7 +9,7 @@ export type ValueCodec={variants?:readonly string[];order?:readonly string[];ope
 
 // Exported identities are static model symbols, never runtime String parameters.
 export type DatasetSymbol = {
-    kind:'dataset'; id:string; symbol:string; rowType?:string; members:Record<string,MemberSymbol>;
+    kind:'dataset'; id:string; symbol:string; rowType?:string; identityKeys?:readonly string[]; identityAttributes?:readonly string[]; members:Record<string,MemberSymbol>;
 };
 export type MemberCapabilities = {projectable:boolean;groupable:boolean;filters:readonly string[];orderable:boolean};
 export type MemberSymbol = {
@@ -47,6 +47,7 @@ export type QueryOperation =
     {kind:'order_by';terms:{direction:'Asc'|'Desc';value:QueryExprType}[]} |
     {kind:'take';count:number} |
     {kind:'count_distinct';column:string} |
+    {kind:'distinct'} |
     {kind:'take_opt'};
 // This is the dependent query type passed to the model's semantic checker.
 export type IntentType = {kind:'query';nodes:NodeType[];root:number;branches?:IntentType[];regroup?:boolean;pair?:{left:number;right:number};steps:(QueryOperation&{id:string})[]};
@@ -168,7 +169,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'take':body={count:step.count};break;
                 case 'count_distinct':body={column:step.column};break;
                 case 'lookup_identity':body={identity:step.identity,domain:step.domain,label:step.label};break;
-                case 'include_empty':case 'take_opt':body={};break;
+                case 'distinct':case 'include_empty':case 'take_opt':body={};break;
                 case 'pivot':body=mark(step.options,step.options);break;
                 default:throw Error('Unsupported model operation '+(step as {kind:string}).kind);
             }

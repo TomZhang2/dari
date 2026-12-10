@@ -193,15 +193,6 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(joins.has(operation.name)||sets.has(operation.name)||operation.name==='pair')return combine(input,operation);
   if(operation.name==='cast_as'&&input.language!=='query')fail(operation,'cast_as requires a remote model query');
   if(input.steps.some(s=>s.name==='pivot'))fail(operation,'pivot is terminal');
-  if(input.language==='query'&&operation.name==='filter'&&
-     input.steps.some(step=>['top_per','truncate_per'].includes(step.name))&&
-     !input.steps.some(step=>['top','truncate','take_opt'].includes(step.name))){
-   fail(operation,'Remote filtering after partition ranking is not supported',{
-    code:'remote-ranked-filter',end:operation.end,
-    reason:'此 filter 需要筛选各分区已经排名的结果，移到排名前会改变参与排名的记录。',
-    suggestion:'若模型发布了等价的聚合度量，按主体分组后使用该度量筛选。'
-   });
-  }
   if(input.language==='query'&&operation.name==='exists'&&operation.args[3]){
    const nested=findExists(operation.args[3]);
    if(nested)fail(nested,'Nested exists is not supported',{
@@ -212,10 +203,30 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   let r={...input,steps:[...input.steps],scope:new Map(input.scope)};
   if(operation.name==='lookup_identity'){
-   if(r.language!=='query'||!r.projected||!r.steps.some(step=>step.name==='top'||step.name==='truncate'))
-    fail(operation,'lookup_identity requires a bounded remote result');
+   if(r.language!=='query'||!r.projected)
+    fail(operation,'lookup_identity requires a projected remote result');
    const step=rewrite(operation,r.scope);
    return {...r,bindings:[],branches:[ast(r)],regroup:true,steps:[step],key:{}};
+  }
+  if(operation.name==='distinct'&&r.language==='query'&&r.projected&&
+     !r.steps.some(step=>['top','truncate','take_opt'].includes(step.name))){
+   if(operation.args.length)fail(operation,'distinct accepts no arguments');
+   if(r.branches&&!r.regroup&&!r.steps.length)return {...r,steps:[operation],key:{}};
+   return {...r,bindings:[],branches:[ast(r)],regroup:true,steps:[operation],key:{}};
+  }
+  if(operation.name==='filter'&&r.language==='query'&&r.steps.at(-1)?.name==='top_per'){
+   const partition=r.steps.at(-1)!;
+   if(!r.branches&&!r.steps.some(step=>step.name==='group_by')){
+    const source={...r,steps:r.steps.slice(0,-1)};
+    r={...r,bindings:[],branches:[ast(source)],regroup:true,steps:[partition]};
+   }
+   return {...r,steps:[...r.steps,rewrite(operation,r.scope)],key:{}};
+  }
+  if(operation.name==='filter'&&r.language==='query'&&r.steps.at(-1)?.name==='truncate_per'){
+   fail(operation,'Use top_per when filtering the selected rows',{
+    code:'remote-ranked-filter',end:operation.end,
+    reason:'truncate_per 报告每组截取前的总数和实际展示数，筛掉入选行后会改变实际展示数。'
+   });
   }
   const groupedOutput=r.steps.at(-1)?.name==='project'&&r.steps.at(-2)?.name==='group_by';
   const endpoints=new Map<string,Node>();
@@ -245,13 +256,6 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(r.language==='query'&&r.projected&&(!['order_by','top_per','truncate_per','cast_as','truncate','top','take_opt','pivot','count_distinct'].includes(operation.name)&&!(r.branches&&(['group_by','project'].includes(operation.name)||r.regroup&&operation.name==='filter'))&&!(operation.name==='project'&&r.steps.at(-1)?.name==='cast_as')||r.steps.some((s:Node)=>['truncate','top','take_opt'].includes(s.name)))){
    // Keep remote ordering/take inside its acquisition boundary. A local
    // successor consumes bounded rows, never a fragment of remote SQL.
-   if(operation.name==='distinct'&&r.branches&&r.steps.length===0){
-    fail(operation,'远端 union_all 后暂不支持 distinct()',{
-     code:'remote-union-distinct',end:operation.end,
-     reason:'distinct() 会把去重切到本地。后面的 order_by 和 top 无法限制前面的远端合并结果。',
-     suggestion:'若题目要求去重后的明细，需远端支持合并后去重，再排序和限行。保留原有筛选与去重口径，并报告这个远端能力缺口。'
-    });
-   }
    const scope=r.scope,name=materialize(r,'query projection');
    const definition=definitions.find(d=>d.name===name);
    if(definition)definition.remoteSplit??=operation;

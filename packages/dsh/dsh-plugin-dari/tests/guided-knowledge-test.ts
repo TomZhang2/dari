@@ -27,6 +27,14 @@ const info=await call('dari_kg_info',{ids:['datasets/d']}) as any;
 assert.equal(info.data.items[0].dataset,'d');assert(!('dimensions' in info.data.items[0].facts));
 await assert.rejects(call('dari_kg_routes',{dataset:'d'}));
 assert.equal((await call('dari_kg_info',{ids:['datasets/d/dimensions/id']}) as any).data.items[0].dimension,'id');
+const aliases=guidedTools([],knowledge,createManuals(false),async points=>Object.fromEntries(points.map(point=>[
+ point.id,point.kind==='Symbol'?{knowledgeId:'datasets/d'}:{dataset:'demo::D',rowType:'demo::DRow'},
+]))).find(tool=>tool.name==='dari_kg_info')!;
+const aliasInfo=await aliases.execute({ids:['demo::DRow','demo::D','datasets/d']} as never, {}) as typeof info;
+assert.deepEqual(aliasInfo.data.items.map((item:{id:string})=>item.id),['datasets/d']);
+const aliasText=aliases.output.render({} as never,aliasInfo as never).map(block=>block.text).join('');
+assert.match(aliasText,/^## demo::D$/m);
+assert.match(aliasText,/Dataset\(demo::DRow\)/);
 const {apply}=await import('../src/index.ts');
 const registered:ToolDefinition[]=[];const disposers:(()=>void)[]=[];
 apply({get(){},logger:{info(){}},tools:{register(t:ToolDefinition){registered.push(t);}},effect(fn:()=>unknown){const d=fn();if(typeof d==='function')disposers.push(d as ()=>void);},on(){return ()=>{};}} as never,{});

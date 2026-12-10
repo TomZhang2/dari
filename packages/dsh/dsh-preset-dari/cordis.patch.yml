@@ -9,6 +9,14 @@
         description: 业务问句 → 查询结果：词汇规整、知识发现、DARI 分析、只读查询与答案交付。
         order: 5
         plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              complete: true
+              includeRuntimeContext: false
+              prefix: >-
+                你是 Dari 数据分析助手。用户交代数据分析或报表任务时，先加载 dari-work 技能，按其中的工作方法和工作纪律执行。
+                只允许读取当前会话工作区内的文件。
           - id: fs-observation-policy
             name: "@deepseek-ai/dsh-fs-observation-policy"
           - id: tool-fs

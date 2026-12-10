@@ -19,3 +19,28 @@ const computed=renderInfo({}, {data:{items:[{
 }]}})[0].text!;
 assert.match(computed,/计算口径 severe_count \+ critical_count/);
 assert.doesNotMatch(computed,/统计查询范围内的记录数|aggregate = Count/);
+
+const predicate={member:'kind',equals:'demo::Kind::Child'};
+const id={kind:'dimension',symbol:'id',type:'String'};
+const name={kind:'dimension',symbol:'name',type:'String',capabilities:{orderable:true}};
+const parent={
+ id:'datasets/parent',kind:'Dataset',
+ facts:{virtualSubDatasets:[{dataset:'datasets/child',datasetSymbol:'demo::CHILD',predicate}]},
+ dari:{dataset:'demo::PARENT',rowType:'demo::Parent',members:[id,name,{...id,symbol:'parent_only'}]},
+};
+const child={
+ id:'datasets/child',kind:'Dataset',
+ facts:{virtualSubDataset:{parent:parent.id,parentSymbol:parent.dari.dataset,rowType:parent.dari.rowType,predicate}},
+ dari:{dataset:'demo::CHILD',rowType:'demo::Child',members:[id,{...name,capabilities:{orderable:false}},{...id,symbol:'child_only'}]},
+};
+const together=renderInfo({}, {data:{items:[child,parent]}})[0].text!;
+assert.equal(together.match(/kind == demo::Kind::Child/g)?.length,1);
+assert.equal(together.match(/- `id: String`/g)?.length,1);
+const childText=together.split('\n## demo::PARENT')[0];
+assert.match(childText,/1 个同名同契约成员/);
+assert.match(childText,/父数据集独有成员 `parent_only`/);
+assert.match(childText,/- `name: String`/);
+assert.match(childText,/- `child_only: String`/);
+const alone=renderInfo({}, {data:{items:[child]}})[0].text!;
+assert.match(alone,/- `id: String`/);
+assert.match(alone,/kind == demo::Kind::Child/);

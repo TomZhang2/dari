@@ -142,7 +142,14 @@ console.log('Remote boundary: opaque non-SQL execution, lazy imports, shared cac
   assert.equal(f.trace.calls,1);
   assert.equal(f.trace.imports,0);
   const withDistinct=source.replace('merged |> order_by','merged |> distinct() |> order_by');
-  assert.throws(()=>check(withDistinct,f.model),/远端 union_all 后暂不支持 distinct/);
+  const checkUnion=f.model.check_type;
+  f.model.check_type=(intent,encoded)=>{
+   assert.deepEqual(intent.steps.map(step=>step.kind),['distinct','order_by','take']);
+   return checkUnion(intent,encoded);
+  };
+  assert.deepEqual(f.run(withDistinct).values.rows,[{id:'A'},{id:'B'}]);
+  f.model.check_type=checkUnion;
+  assert.equal(f.trace.imports,0);
   assert.throws(()=>check(source.replace('cast_as(demo::DeviceBase)','cast_as(demo::Missing)'),f.model),/Unknown published cast target/);
  }finally{f.db.close();}
 }

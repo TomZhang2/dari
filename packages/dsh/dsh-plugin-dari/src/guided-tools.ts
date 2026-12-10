@@ -108,9 +108,14 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
     }
     const items=new Map(data.items.map(item=>[item.id,item]));
     const errors=new Map((data.errors??[]).map(error=>[error.id,error]));
+    const returned=new Set<string>();
     data.items=ids.flatMap(id=>{
       const item=items.get(requests.get(id)??id);
-      if(item)return [{...item,...(requests.has(id)?{requestedSymbol:id}:{})}];
+      if(item){
+        if(returned.has(item.id))return [];
+        returned.add(item.id);
+        return [{...item,...(requests.has(id)?{requestedSymbol:id}:{})}];
+      }
       const contract=publishedTypes.get(id);
       return contract?[{id,kind:'Type',requestedSymbol:id,facts:{},dari:contract}]:[];
     });

@@ -1,3 +1,4 @@
+import type {MemberCapabilities} from '../../dari-core/src/model.ts';
 import {memberDirectory,type DirectoryMember} from './member-directory.ts';
 import {encodePart,type SemanticGraph} from './knowledge-graph.ts';
 import {knowledgePoints} from './point-knowledge.ts';
@@ -116,7 +117,7 @@ export function discoverConcepts(graph:SemanticGraph,args:Record<string,unknown>
   })};
 }
 
-export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;rowType?:string;symbol?:string;type?:string;variants?:string[];castTargets?:string[]}>;clocks?:Record<string,string>}){
+export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;rowType?:string;symbol?:string;type?:string;variants?:string[];castTargets?:string[];capabilities?:MemberCapabilities}>;clocks?:Record<string,string>}){
   const classificationLines=new Map<string,Set<string>>();
   const publicMembers=new Map<string,Map<string,DirectoryMember>>();
   const rowTypes=new Map<string,string>();
@@ -153,7 +154,13 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
       if(contract?.dataset&&contract.symbol&&contract.type){
         let members=publicMembers.get(contract.dataset);
         if(!members)publicMembers.set(contract.dataset,members=new Map());
-        members.set(name,{kind:entry.kind as DirectoryMember['kind'],symbol:name,type:contract.type});
+        const capabilities=contract.capabilities;
+        const badges=capabilities?[
+          ...(capabilities.filters.length?['可筛选']:[]),
+          ...(capabilities.groupable?['可分组']:[]),
+          ...(capabilities.orderable?['可排序']:[]),
+        ]:undefined;
+        members.set(name,{kind:entry.kind as DirectoryMember['kind'],symbol:name,type:contract.type,badges});
       }else entries.set(entry.kind+' '+name,contract?.type??entry.type);
     }
   }
