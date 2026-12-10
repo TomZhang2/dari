@@ -18,7 +18,7 @@ export function repairSuggestion(message:string):string|undefined {
  if(/Node attributes use|Expected =, got :/.test(message))return 'tree! 节点属性使用 =，例如 UseValue(ref = prepared)，对象字段才使用冒号';
  if(/Unknown (?:field|model member)/.test(message))return '使用该输入 Schema 中列出的字段；模型成员的精确符号可从 模型集成发布的符号与类型契约 获取';
  if(/Unknown binding out/.test(message))return '首次 project 使用输入别名；结果显式绑定，例如 let output = project({value:a.value}); output |> order_by(asc(output.value))';
- if(/Predicate requires Bool; got Option\(Bool\)/.test(message))return '条件可能为空；若空值按不满足处理，使用 unwrap_or!(condition, False)';
+ if(/Predicate requires Bool; got Option\(Bool\)/.test(message))return '条件可能为空；若空值按不满足处理，使用 (condition) |> unwrap_or(False)';
  if(/case_when requires/.test(message))return 'case_when(condition, thenValue, elseValue) 恰好接受三个参数；多个分支嵌套在 elseValue 中，标签查表也可用 lookup';
  if(/Unknown built-in from|Expected ;, got \|>/.test(message))return '数据流水线写在 query_local! { let r = from(rows); r |> project({...}) } 中';
  if(/Set inputs must/.test(message))return '按列出的输入、字段和类型差异修正；统一字段业务类型及可空性，保留需要的指标，不靠删除输入来绕过错误';

@@ -7,10 +7,10 @@ import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 const source = `
 data rows = table([{cls:"A",n:1},{cls:"B",n:2},{cls:"C",n:3}]);
 data labels = [{value:"A",label:"同一标签"},{value:"B",label:"同一标签"}];
-data found = "A".lookup!(labels).unwrap_or!("其他");
+data found = "A".lookup!(labels) |> unwrap_or("其他");
 answer tree! {Answer [
- Table(data=rows,spec={value_labels:{cls:$.cls.lookup!(labels).unwrap_or!("其他")}}),
- BarChart(data=rows,spec={category:$.cls,value:$.n,value_labels:{cls:lookup!($.cls,labels).unwrap_or!("其他")}})
+ Table(data=rows,spec={value_labels:{cls:$.cls.lookup!(labels) |> unwrap_or("其他")}}),
+ BarChart(data=rows,spec={category:$.cls,value:$.n,value_labels:{cls:lookup!($.cls,labels) |> unwrap_or("其他")}})
 ]};
 `;
 const checked=check(source,undefined,{host:dariHost});

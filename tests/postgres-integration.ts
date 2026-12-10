@@ -78,7 +78,7 @@ try {
         [source(), /共 6 条，展示 4 条/],
         [source('|> filter(a.device_name == "Beta" || a.device_name == "Beta")'), /共 5 条，展示 4 条/],
         [source('', 'top(4)'), /\| A \| Beta \|/],
-        [source('|> filter(in_subnet(a.device_ip_address_ipv4, "10.4.0.0/16").unwrap_or!(False))'), /共 5 条，展示 4 条/],
+        [source('|> filter(in_subnet(a.device_ip_address_ipv4, "10.4.0.0/16") |> unwrap_or(False))'), /共 5 条，展示 4 条/],
         [grouped, /20/],
         [paired, /展示 1 条/],
         [grouped.replace('a.cpu_usage', 'a.device_cpu_latest'), /40%/],

@@ -1,5 +1,5 @@
 import {hasOwnedNodes} from './owned-knowledge.ts';
-import { encodePart, graphRoots, refPath, type SemanticGraph } from './knowledge-graph.ts';
+import { encodePart, graphRoots, refPath, type AbstractDatasetUnion, type SemanticGraph } from './knowledge-graph.ts';
 import { knowledgeNode, semanticId } from './semantic-id.ts';
 
 type Fact = Record<string, any>;
@@ -75,21 +75,46 @@ function datasetRelationships(graph:SemanticGraph,dataset:string):Fact {
 }
 
 /** A batch transports independent exact reads; definitions never recursively expand neighbors. */
+function unionRelationFacts(union:AbstractDatasetUnion){
+  return (union.relations??[]).map(relation=>({
+    symbol:relation.symbol,
+    peer:'datasets/'+encodePart(relation.peer),
+    coverage:union.datasets.map(dataset=>{
+      const mapping=relation.members.find(member=>member.dataset===dataset);
+      return {dataset:'datasets/'+encodePart(dataset),
+        status:mapping?.absent?'absent':mapping?.relation?'mapped':'unmodeled'};
+    })
+  }));
+}
 export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
   if(Object.keys(args).some(k=>k!=='ids')||!Array.isArray(args.ids)||!args.ids.length||args.ids.length>64||args.ids.some((id:any)=>typeof id!=='string'))throw new Error('info accepts ids: 1..64 exact knowledge point IDs');
   const items:any[]=[],errors:any[]=[];
   for(const id of [...new Set<string>(args.ids)]){
-    const union=graph.abstractDatasetUnions?.get(id);
+    const union=graph.abstractDatasetUnions?.get(id)??[...graph.abstractDatasetUnions?.values()??[]].find(item=>item.all===id);
     if(union){
       items.push({id,kind:'AbstractDatasetUnion',names:union.names,facts:{
         ...(union.rowType?{rowType:union.rowType}:{}),
+        ...(union.all?{all:union.all}:{}),
         datasets:union.datasets.map(dataset=>'datasets/'+encodePart(dataset)),
+        ...(union.relations?.length?{relations:unionRelationFacts(union)}:{}),
+        ...(union.members?.some(member=>member.constants?.length)?{
+          constants:Object.fromEntries(union.members.filter(member=>member.constants?.length)
+            .map(member=>['datasets/'+encodePart(member.dataset),member.constants]))
+        }:{}),
         ...(union.members?{attributes:Object.fromEntries(
           [...new Set(union.members.flatMap(member=>member.fields.map(([name])=>name)))].map(name=>[
             name,union.members!.filter(member=>member.fields.some(([field])=>field===name))
               .map(member=>'datasets/'+encodePart(member.dataset))
           ])
         )}:{})
+      }});
+      continue;
+    }
+    const relationOwner=[...graph.abstractDatasetUnions?.values()??[]]
+      .find(union=>union.relations?.some(relation=>relation.symbol===id));
+    if(relationOwner){
+      items.push({id,kind:'AbstractDatasetUnionRelation',facts:{
+        source:relationOwner.all??relationOwner.id,relations:unionRelationFacts(relationOwner).filter(relation=>relation.symbol===id)
       }});
       continue;
     }

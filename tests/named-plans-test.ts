@@ -22,12 +22,12 @@ const query=(body:string)=>check('data rows=query_remote! {'+body+'};answer tree
 const q=query('let a=from(demo::DeviceKpi);let out=project({name:a.name,value:a.cpu_usage});out |> order_by(desc(out.value)) |> top(2)');
 assert.deepEqual(resolve(q,sqlite(db)).values.rows,[{name:'B',value:30},{name:'C',value:20}]);
 assert.equal(show(q.bindings.get('rows')!.type),'Table(Schema({name: String, value: Option(Float)}))');
-const after=query('let a=from(demo::DeviceKpi);let selected=a |> filter(a.cpu_usage > 10.0);let result=project({name:selected.name,value:selected.cpu_usage});result |> order_by(desc(result.value)) |> top(3) |> filter(unwrap_or!(result.value,0.0) < 30.0) |> order_by(asc(result.name)) |> top(10)');
+const after=query('let a=from(demo::DeviceKpi);let selected=a |> filter(a.cpu_usage > 10.0);let result=project({name:selected.name,value:selected.cpu_usage});result |> order_by(desc(result.value)) |> top(3) |> filter((result.value |> unwrap_or(0.0)) < 30.0) |> order_by(asc(result.name)) |> top(10)');
 assert.deepEqual(resolve(after,sqlite(db)).values.rows,[{name:'C',value:20}]);
 assert(!after.bindings.has('result'));assert(!after.bindings.has('selected'));
 assert(Object.keys(resolve(after,sqlite(db)).values).every(name=>!name.startsWith('@')));
 assert([...after.bindings].filter(([name])=>name.startsWith('@')).every(([,b])=>b.internal));
-assert.deepEqual(resolve(query('let a=from(demo::DeviceKpi);let output=project({name:a.name,value:a.cpu_usage});let limited=output |> order_by(desc(output.value)) |> top(2);limited |> filter(unwrap_or!(limited.value,0.0) < 30.0)'),sqlite(db)).values.rows,[{name:'C',value:20}]);
+assert.deepEqual(resolve(query('let a=from(demo::DeviceKpi);let output=project({name:a.name,value:a.cpu_usage});let limited=output |> order_by(desc(output.value)) |> top(2);limited |> filter((limited.value |> unwrap_or(0.0)) < 30.0)'),sqlite(db)).values.rows,[{name:'C',value:20}]);
 assert.deepEqual(resolve(query('let a=from(demo::DeviceKpi);let output=project({name:a.name,value:a.cpu_usage});let limited=output |> order_by(desc(output.value)) |> top(3);limited |> top(2)'),sqlite(db)).values.rows,[{name:'B',value:30},{name:'C',value:20}]);
 const branched=compile('let a=from(src);let base=project({id:a.id,value:a.cpu});let low=base |> filter(base.value < 20.0);let high=base |> filter(base.value > 20.0);let all=low |> union(high);all |> order_by(asc(all.id)) |> top(10)');
 assert.deepEqual(resolve(branched,sqlite(db)).values.rows,[{id:'a',value:10},{id:'b',value:30}]);

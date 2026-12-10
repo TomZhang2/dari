@@ -18,6 +18,6 @@ data ranked = query_remote! {
 
 示例中的 demo:: 符号仅说明语法，实际使用模型发布的精确符号。let 绑定不可变：从 filtered 分组得到 grouped 后，从 grouped 继续；不单独调用 group_by_identity(a)，也不从旧计划重新投影。
 
-已从关联目标节点取得类型化身份时，直接投影并复用该身份作为后续筛选参数，无需另查源节点的引用字段。例如 `data selected_id = map_opt(top, $.item_id);`，随后在已关联的 item 节点上使用 `filter((item.id == selected_id).unwrap_or!(False))`。源引用与目标身份由 Relation 连接，不自动获得相同的分组权限；可选关联未匹配时，多个不同源引用可能对应同一个空目标。分类、身份和记录粒度依据模型契约区分。
+已从关联目标节点取得类型化身份时，直接投影并复用该身份作为后续筛选参数，无需另查源节点的引用字段。例如 `data selected_id = map_opt(top, $.item_id);`，随后在已关联的 item 节点上使用 `filter((item.id == selected_id) |> unwrap_or(False))`。源引用与目标身份由 Relation 连接，不自动获得相同的分组权限；可选关联未匹配时，多个不同源引用可能对应同一个空目标。分类、身份和记录粒度依据模型契约区分。
 
 结果已经投影出身份和来源域时，可用 `rows |> lookup_identity(rows.id, rows.domain, "label")` 补展示名称。两列须是完整的结果键，且能沿同一来源的投影和分组追溯到模型发布的解析身份及其所属域。补名保留输入行数和已有排序，查不到时名称为空。若名称参与排序，先补名再排序和限行。名称仅用于展示时，可以先排名再补名。远端最终结果仍须证明有界。

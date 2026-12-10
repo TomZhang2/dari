@@ -4,6 +4,7 @@ import { domainSummary, renderDomainSummary, DOMAIN_SUMMARY_URI } from '@local/d
 import { guidedTools } from '../src/guided-tools.ts';
 import type { Knowledge, WorkspaceEntry } from '@local/dari-model';
 import type { ToolDefinition } from '@local/dari-model';
+import { infoContracts } from '../../../dari-model/src/dari-info-contract.ts';
 
 const graph = {entities:{e:{identity:'types/Id',referenced_by:{datasets:['datasets/d']}}},datasets:{d:{grain:['id'],clock:'ts',dimensions:{id:{type:'Int',referenced_by:['x']}},measures:{n:{unit:'count'}},referenced_by:['x']}},relations:{r:{from_dataset:'datasets/d',to_dataset:'datasets/d',cardinality:{from:'Many',to:'One'},key:{from:'id',to:'id'},guard:null,referenced_by:['x']}},types:{Id:{values:{secret:{}}}},items:[{key:'datasets/d',doc:'Data',names:['Dataset label','vocabulary-secret']}],tools:{pluginSecret:{}}};
 const original = JSON.stringify(graph);
@@ -22,7 +23,17 @@ const knowledge = {ensureWorkspace(){return {settings:{domain:'demo'}} as Worksp
 const tools=guidedTools(['report_extract_dari','move_entry','remove_file','dari_vocab','dari_check','dari_submit','dari_renew_context'].map(stub),knowledge,createManuals(false));
 const call=async(name:string,args:object)=>tools.find(t=>t.name===name)!.execute(args as never,{});
 assert.deepEqual(tools.map(t=>t.name).sort(),['report_extract_dari','move_entry','remove_file','dari_vocab','dari_check','dari_submit','dari_renew_context','dari_kg_discover','dari_kg_routes','dari_kg_info'].sort());
-await call('dari_kg_routes',{from:'datasets/d',to:'datasets/d'});
+const routes=guidedTools([],knowledge,createManuals(false),async points=>infoContracts({
+ datasets:{'demo::D':{id:'d',symbol:'demo::D',rowType:'demo::DRow',kind:'dataset',members:{}}},
+ contractId:'routes-test',implementationId:'routes-test',check_type(){throw Error('unused');}
+},points)).find(tool=>tool.name==='dari_kg_routes')!;
+const route=(from:string,to:string,via?:string[])=>routes.execute({from,to,...(via?{via}:{})} as never,{});
+const routeValue=await route('demo::D','demo::D',['demo::D']);
+assert.match(routes.output.render({} as never,routeValue as never)[0].text!,/demo::D → demo::D/);
+await assert.rejects(route('datasets/d','demo::D'),/Use a public Dataset symbol/);
+await assert.rejects(route('datasets/demo::D','demo::D'),/Use a public Dataset symbol/);
+await assert.rejects(route('demo::DRow','demo::D'),/Unknown published Dataset/);
+await assert.rejects(route('demo::D','demo::D',['datasets/d']),/Use a public Dataset symbol/);
 const info=await call('dari_kg_info',{ids:['datasets/d']}) as any;
 assert.equal(info.data.items[0].dataset,'d');assert(!('dimensions' in info.data.items[0].facts));
 await assert.rejects(call('dari_kg_routes',{dataset:'d'}));

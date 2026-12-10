@@ -1,6 +1,8 @@
 # 远端分组和显式聚合
 
-用 `group_by({...})` 声明分组键，再在 `project` 中用 `count()`、`count(列)`、`count_if(条件)`、`avg(列)`、`min(列)` 或 `max(列)` 计算。空键 `group_by({})` 聚合全部匹配行。`count()` 统计输入行，`count(列)` 统计非空值。`count_if` 比较输入列和同类型参数，可空比较用 `unwrap_or!(比较式, False)`。排序和限行作用于聚合结果。
+对合并结果中非空的枚举列，可在分组键上用 `case_when(rows.kind == demo::Kind::B, demo::Kind::A, rows.kind)` 将 B 归入 A。比较值和替换值须属于该列的同一枚举。先归类再计数，同一类只输出一行。
+
+用 `group_by({...})` 声明分组键，再在 `project` 中用 `count()`、`count(列)`、`count_if(条件)`、`avg(列)`、`min(列)` 或 `max(列)` 计算。空键 `group_by({})` 聚合全部匹配行。`count()` 统计输入行，`count(列)` 统计非空值。`count_if` 比较输入列和同类型参数，可空比较用 `(比较式) |> unwrap_or(False)`。排序和限行作用于聚合结果。
 
 ```dari
 data rows = query_remote! {

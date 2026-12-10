@@ -70,10 +70,12 @@ export type VirtualSubDataset = {
 };
 export type AbstractDatasetUnion = {
     id:string;
+    all?:string;
     rowType?:string;
     names:string[];
     datasets:string[];
-    members?:{dataset:string;fields:[string,string][]}[];
+    members?:{dataset:string;fields:[string,string][];constants?:[string,string][]}[];
+    relations?:{symbol:string;peer:string;members:{dataset:string;relation?:string;reversed?:boolean;absent?:boolean}[]}[];
 };
 export type ModelCheckPort = {
     contractId:string;

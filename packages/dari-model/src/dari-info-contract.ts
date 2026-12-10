@@ -17,12 +17,17 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
  };
  const memberContract=(m:any)=>({symbol:m.symbol,kind:m.kind,capabilities:m.capabilities,...typeContract(m.type)});
  return Object.fromEntries(points.map(point=>{
+  if(point.kind==='DatasetSymbol'&&point.symbol){
+   const dataset=datasets.find(item=>item.symbol===point.symbol);
+   return [point.id,dataset?{knowledgeId:semanticId('datasets/'+encodeURIComponent(dataset.id))}:{available:false}];
+  }
   if(point.kind==='Symbol'&&point.symbol){
    const encode=(name:string)=>encodeURIComponent(name).replace(/[!'()*]/g,char=>'%'+char.charCodeAt(0).toString(16).toUpperCase());
    const dataset=model.datasets[point.symbol]??datasets.find(d=>d.rowType===point.symbol);
    const relation=model.relations?.[point.symbol];
    const type=model.types?.[point.symbol];
    const cast=model.castTargets?.get(point.symbol);
+   const union=[...model.abstractDatasetUnions?.values()??[]].find(item=>item.rowType===point.symbol&&item.all);
    const member=dataset&&point.member?dataset.members[point.member]:undefined;
    const owner=dataset?'datasets/'+encode(dataset.id):undefined;
    const variantAt=point.symbol.lastIndexOf('::');
@@ -37,7 +42,8 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
     :owner??(relation?'relations/'+encode(relation.id):type?typeId(type.name):
       enumId&&enumType?.codec?.variants?.includes(variant)?enumId+'/values/'+encode(variant):
       memberOwner&&qualifiedMember?'datasets/'+encode(memberOwner.id)+'/'+(qualifiedMember.kind==='measure'?'measures':'dimensions')+'/'+encode(qualifiedMember.id):undefined);
-   return [point.id,{...(knowledgeId?{knowledgeId}:{}),...(!point.member&&cast?{typeContract:{type:point.symbol,cast}}:!point.member&&type?{typeContract:typeContract(type)}:{})}];
+   const memberList=union?{symbol:union.all,source:union.id,members:union.datasets.map(id=>datasets.find(d=>d.id===id)?.symbol??id)}:undefined;
+   return [point.id,{...(knowledgeId?{knowledgeId}:{}),...(!point.member&&cast?{typeContract:{type:point.symbol,cast,memberList}}:!point.member&&type?{typeContract:typeContract(type)}:{})}];
   }
   const dataset=datasets.find(d=>d.id===point.dataset);
   let value:unknown;

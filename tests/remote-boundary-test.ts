@@ -126,9 +126,9 @@ console.log('Remote boundary: opaque non-SQL execution, lazy imports, shared cac
   const warning=(source:string)=>check(source,model).warnings.some(item=>item.code==='remote-take-incomplete');
   assert.equal(warning(take+localSum),true);
   assert.equal(warning(top+localSum),false);
-  const filtered='data selected=query_local! {from(raw).as!(r) |> filter(unwrap_or!(r.n > 0, False))};'+answer('Table(data=selected)');
+  const filtered='data selected=query_local! {from(raw).as!(r) |> filter((r.n > 0) |> unwrap_or(False))};'+answer('Table(data=selected)');
   assert.equal(warning(take+filtered),true);
-  const joined='data selected=query_local! {let a=from(raw); let b=from(raw); a |> left_join(b,unwrap_or!(a.n == b.n, False)) |> project({n:a.n}).as!(out) |> order_by(asc(out.n)) |> top(3)};'+answer('Table(data=selected)');
+  const joined='data selected=query_local! {let a=from(raw); let b=from(raw); a |> left_join(b,(a.n == b.n) |> unwrap_or(False)) |> project({n:a.n}).as!(out) |> order_by(asc(out.n)) |> top(3)};'+answer('Table(data=selected)');
   assert.equal(warning(top+joined),true);
   const ranked='data ranked=query_local! {from(raw).as!(r) |> distinct()};'+answer('Table(data=ranked)');
   assert.equal(warning(take+ranked),true);
@@ -145,37 +145,62 @@ console.log('Remote boundary: opaque non-SQL execution, lazy imports, shared cac
  const f=fixture([sample('A'),sample('B')]);
  try {
   const target='demo::DeviceBase';
-  f.model.types![target]={kind:'schema',fields:{id:scalar('String')}};
+  const all=target+'::ALL';
+  const peer={...dataset,id:'second',symbol:'demo::Second',members:{n:{...dataset.members.n,owner:'second'}}};
+  f.model.datasets={...f.model.datasets,[peer.symbol]:peer};
+  f.model.castTargets=new Map([[target,{sources:[dataset.symbol,peer.symbol],
+   dimensions:[{name:'id',type_name:'String'}],measures:[]}]]);
+  f.model.abstractDatasetUnions=new Map([['demo::ALL',{id:'demo::ALL',all,rowType:target,names:[],
+   datasets:[dataset.id,peer.id],members:[dataset,peer].map(node=>({dataset:node.id,fields:[['id','id']]}))}]]);
+  const element:Type={kind:'schema',fields:{id:scalar('String')}};
   f.model.check_type=(intent,encoded)=>{
    assert.equal(intent.branches?.length,2);
    for(const branch of intent.branches!){
-    assert.deepEqual(branch.steps.map(s=>s.kind),['cast_as']);
+    assert.deepEqual(branch.steps.map(s=>s.kind),['cast_as','project']);
     const cast=branch.steps[0];
     assert(cast.kind==='cast_as'&&cast.target===target);
    }
    assert.equal(intent.steps.at(-1)?.kind,'take');
-   const element=f.model.types![target];
    return {element,container:'table',maxRows:2,receipt:proofTarget(intent,f.model.contractId,encoded),
     plan:{request:'REMOTE_ONLY',columns:[{name:'id',...storage(element.fields!.id)}],max_rows:2}};
   };
-  const source=`data rows=query_remote! {
-   let a=from(demo::Device) |> cast_as(demo::DeviceBase);
-   let b=from(demo::Device) |> cast_as(demo::DeviceBase);
-   let merged=a |> union_all(b);
-   merged |> order_by(asc(merged.id)) |> top(2)
+  const source=(members:string,type=target)=>`data rows=query_remote! {
+   let a=from_union!(${type}, ${members});
+   let projected=a |> project({id:a.id});
+   projected |> order_by(asc(projected.id)) |> top(2)
   };`+answer('Table(data=rows)');
-  assert.deepEqual(f.run(source).values.rows,[{id:'A'},{id:'B'}]);
-  assert.equal(f.trace.calls,1);
+  assert.deepEqual(f.run(source(all)).values.rows,[{id:'A'},{id:'B'}]);
+  assert.deepEqual(f.run(source('[demo::Device,demo::Second]')).values.rows,[{id:'A'},{id:'B'}]);
+  assert.equal(f.trace.calls,2);
   assert.equal(f.trace.imports,0);
-  const withDistinct=source.replace('merged |> order_by','merged |> distinct() |> order_by');
+  assert.throws(()=>check(source(all,'demo::Missing'),f.model),/No Dataset member contract/);
+  assert.throws(()=>check(source('[]'),f.model),/nonempty static Dataset list/);
+  assert.throws(()=>check(source('[demo::Device,demo::Device]'),f.model),/at most once/);
   const checkUnion=f.model.check_type;
   f.model.check_type=(intent,encoded)=>{
-   assert.deepEqual(intent.steps.map(step=>step.kind),['distinct','order_by','take']);
-   return checkUnion(intent,encoded);
+   assert.equal(intent.branches?.length,2);
+   for(const [index,branch] of intent.branches!.entries()){
+    assert.deepEqual(branch.steps.map(step=>step.kind),['filter','cast_as','project']);
+    const filter=branch.steps[0];
+    assert(filter.kind==='filter'&&filter.predicate.kind==='binary'&&filter.predicate.left.kind==='member');
+    assert.equal(filter.predicate.left.member.id,index===0?'id':'n');
+   }
+   return {element,container:'table',maxRows:2,receipt:proofTarget(intent,f.model.contractId,encoded),
+    plan:{request:'REMOTE_ONLY',columns:[{name:'id',...storage(element.fields!.id)}],max_rows:2}};
   };
-  assert.deepEqual(f.run(withDistinct).values.rows,[{id:'A'},{id:'B'}]);
+  const filtered=`data rows=query_remote! {
+   let a=from(demo::Device);
+   let b=from(demo::Second);
+   let first=a |> filter(a.id == "A");
+   let second=b |> filter(b.n == 1);
+   let merged=union_all!(demo::DeviceBase,[first,second]);
+   let result=merged |> project({id:merged.id});
+   result |> order_by(asc(result.id)) |> top(2)
+  };`+answer('Table(data=rows)');
+  assert.deepEqual(f.run(filtered).values.rows,[{id:'A'},{id:'B'}]);
+  assert.throws(()=>check(filtered.replace('union_all!(demo::DeviceBase,[first,second])','first |> cast_as!(demo::DeviceBase)'),f.model),/Unknown macro cast_as/);
+  f.model.castTargets.get(target)!.sources=[dataset.symbol];
+  assert.throws(()=>check(filtered,f.model),/Dataset demo::Second cannot align to demo::DeviceBase/);
   f.model.check_type=checkUnion;
-  assert.equal(f.trace.imports,0);
-  assert.throws(()=>check(source.replace('cast_as(demo::DeviceBase)','cast_as(demo::Missing)'),f.model),/Unknown published cast target/);
  }finally{f.db.close();}
 }

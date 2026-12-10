@@ -90,7 +90,7 @@ DSH 为每个模型实例顺序处理校验和计划生成。提交按工作区�
 
 ### 远端转换步骤
 
-Dari 将 `cast_as(模型类型)` 编入远端意图。步骤的 `kind` 为 `cast_as`，`body.target` 为已发布的目标类型符号。模型检查源行是否保有身份、是否授权转换以及字段映射是否有效，返回转换后的结果 Schema、执行计划和覆盖转换步骤的证明回执。转换后的查询分支可参与远端 `union_all`，由模型校验各分支的输出 Schema。
+Dari 将 `from_union!` 和 `union_all!` 的模型类型对齐编入远端意图。步骤的 `kind` 为 `cast_as`，`body.target` 为已发布的目标类型符号。模型检查源行是否保有身份、是否授权转换以及字段映射是否有效，返回转换后的结果 Schema、执行计划和覆盖转换步骤的证明回执。转换后的查询分支可参与远端 `union_all`，由模型校验各分支的输出 Schema。
 
 实际使用需要模型实现该步骤。IC 模型的首批转换支持在设备源上筛选后转换到 `ic::DeviceBase`。结果包含公共列、设备身份和域判别列。
 
@@ -100,12 +100,12 @@ Dari 将 `cast_as(模型类型)` 编入远端意图。步骤的 `kind` 为 `cast
 
 `dari_kg_discover` 返回集合的成员范围。`dari_kg_info` 接受集合的知识 ID，并展示已声明的公共属性分别覆盖哪些成员。
 
-使用 `from(ic::DEVICE_ALL)` 选择全部成员，或用 `from(ic::DEVICE_ALL, ic::NETWORK_DEVICE, ic::SERVER_DEVICE)` 选择子集。筛选可引用每个选中成员均具备筛选映射的公共属性。投影选择公共属性，排序和限行作用于合并结果。
+使用 `from_union!(ic::DeviceBase, ic::DeviceBase::ALL)` 选择全部成员，或用 `from_union!(ic::DeviceBase, [ic::NETWORK_DEVICE, ic::SERVER_DEVICE])` 选择子集。筛选可引用每个选中成员均具备筛选映射的公共属性。投影选择公共属性，排序和限行作用于合并结果。
 
 ```dari
 data matches = query_remote! {
-  let d = from(ic::DEVICE_ALL);
-  let matched = d |> filter(unwrap_or!(d.sn == "SN-001", False));
+  let d = from_union!(ic::DeviceBase, ic::DeviceBase::ALL);
+  let matched = d |> filter((d.sn == "SN-001") |> unwrap_or(False));
   let output = matched |> project({name: d.name, ip: d.ip, kind: d.resource_kind});
   output |> order_by(asc(output.name)) |> truncate(20)
 };

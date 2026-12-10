@@ -29,7 +29,7 @@ data overlap = query_local! {
 
 本地、远端均支持一次调用中的多键排序：`output |> order_by(desc(output.rank), asc(output.name)) |> top(10)`，按参数顺序决定优先级，不需要拼接复合数字键。显示值相同不证明底层值完全相同；确定性破除并列可追加稳定身份键。
 
-有限算术、lookup、unwrap_or!、round(value,precision)、concat、case_when、`is_some`、`is_none`、`difference`、`ratio`、`growth_rate` 放在前序 data 或 query_local! 中。整数余数用 `%`，除零或余数除零返回空值。map_opt(optional_row,$.field) 投影可选行字段。`in_subnet(address, "192.168.1.0/24")` 或 `not_in_subnet(address, "192.168.1.0/24")` 在 query_local! 中筛选已投影 IPv4 字段，非规范地址为空，子网必须规范且主机位为零。query_remote! 也可对声明了 InSubnet 或 NotInSubnet 的 IPv4 维度使用对应函数，CIDR 使用字符串字面量。有限补充数据用 `table([{name:"目标",value:1}])`；空表必须声明 Table(Schema(...))。
+有限算术、lookup、unwrap_or、round(value,precision)、concat、case_when、`is_some`、`is_none`、`difference`、`ratio`、`growth_rate` 放在前序 data 或 query_local! 中。整数余数用 `%`，除零或余数除零返回空值。map_opt(optional_row,$.field) 投影可选行字段。`in_subnet(address, "192.168.1.0/24")` 或 `not_in_subnet(address, "192.168.1.0/24")` 在 query_local! 中筛选已投影 IPv4 字段，非规范地址为空，子网必须规范且主机位为零。query_remote! 也可对声明了 InSubnet 或 NotInSubnet 的 IPv4 维度使用对应函数，CIDR 使用字符串字面量。有限补充数据用 `table([{name:"目标",value:1}])`；空表必须声明 Table(Schema(...))。
 
 映射结果参与本地计算时，使用 `value.lookup!(labels)`。它返回 `Option(T)`，其中 `T` 是映射表的统一值类型。映射表须为非空静态数组，输入为空或未命中时返回 `None`。
 

@@ -53,7 +53,7 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   if(typeof args.entity!=='string'||!args.entity.trim()||args.entity.length>200)throw new Error('query entity requires one nonempty term (at most 200 characters)');
   const entity=[args.entity],props=terms(args.member,'member',true),values=terms(args.value,'value',true);
   const abstractDatasetUnions=[...graph.abstractDatasetUnions?.values()??[]].filter(union=>
-    [union.id,...union.names].some(name=>normalizeLexical(name)===normalizeLexical(args.entity as string))
+    [union.id,...(union.all?[union.all]:[]),...union.names].some(name=>normalizeLexical(name)===normalizeLexical(args.entity as string))
   ).map(union=>({...union,datasets:union.datasets.map(id=>'datasets/'+encodePart(id))}));
   const summaryOnly=!props.length&&!values.length;
   const index=discoveryIndex(graph),matchedEntities=new Map<string,{q:string;score:number}[]>();
@@ -174,7 +174,8 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
   const lines:string[]=[];
   const unions=new Map(value.data.queries.flatMap(query=>query.abstractDatasetUnions.map(union=>[union.id,union] as const)));
   for(const union of unions.values()){
-    lines.push('## '+union.id+' · AbstractDatasetUnion'+(union.rowType?'('+union.rowType+')':''),'',
+    lines.push('## '+(union.all??union.id)+' · AbstractDatasetUnion'+(union.rowType?'('+union.rowType+')':''),'',
+      ...(union.relations?.length?['关联筛选 '+union.relations.map(relation=>'`'+relation.symbol+'`').join('、')+'，可用 info 查覆盖范围。']:[]),
       ...union.datasets.map(id=>'- `'+(value.contracts?.[id]?.dataset??id)+'`'),'');
   }
   const detailedDatasets=new Set(value.data.queries.flatMap(query=>query.results.map(result=>result.dataset)));
@@ -199,7 +200,7 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
       const members=publicMembers.get(dataset);
       const clockLine=clockLines.get(dataset);
       const notes=[...(clockLine?[clockLine]:[]),...(classificationLines.get(dataset)??[]),
-        ...[...casts.get(dataset)??[]].map(target=>`- 对齐到公共设备属性：`+'`cast_as('+target+')`')];
+        ...[...casts.get(dataset)??[]].map(target=>'- 公共行类型 `'+target+'`，使用 `from_union!` 查询')];
       if(members?.size){
         const rowType=rowTypes.get(dataset);
         if(rowType)lines.push('## `'+dataset+': Dataset('+rowType+')`','');

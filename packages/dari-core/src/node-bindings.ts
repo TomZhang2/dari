@@ -15,6 +15,25 @@ export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbo
 // Lower to the same explicit endpoints consumed by the model proof ABI.
 export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
  if(block.k!=='query')return block;
+ function unionSource(node:Node):Node {
+  if(node.k==='call'&&node.name==='from_union!'){
+   const [target,selection]=node.args;
+   if(node.args.length!==2||target.k!=='ref'||target.path.length!==1)
+    throw new Fault('from_union! requires a published row type and a static Dataset list',node.at);
+   const unions=[...model?.abstractDatasetUnions?.values()??[]]
+    .filter(union=>union.rowType===target.path[0]&&union.members);
+   const union=unions.find(union=>union.all)??(unions.length===1?unions[0]:undefined);
+   if(!union)throw new Fault('No Dataset member contract for '+target.path[0],target.at,{end:target.end});
+   const all=selection.k==='ref'&&selection.path.length===1&&selection.path[0]===union.all;
+   if(!all&&(selection.k!=='array'||!selection.items.length))
+    throw new Fault('Use a nonempty static Dataset list'+(union.all?' or '+union.all:''),selection.at,{end:selection.end});
+   return {...node,name:'from',unionSource:true,args:[{...target,path:[union.id]},...(all?[]:selection.items)]};
+  }
+  return Object.fromEntries(Object.entries(node).map(([key,value])=>[key,
+   Array.isArray(value)?value.map(item=>item&&typeof item==='object'&&'k'in item?unionSource(item):item):
+    value&&typeof value==='object'&&'k'in value?unionSource(value as Node):value])) as Node;
+ }
+ block=unionSource(block);
  const contains=(n:Node):boolean=>n.k==='alias'||Object.values(n).some(v=>Array.isArray(v)?v.some(x=>x&&typeof x==='object'&&'k'in x&&contains(x)):v&&typeof v==='object'&&'k'in v&&contains(v as Node));
  if(!contains(block))return block;
  const fail=(n:Node,message:string):never=>{throw new Fault(message,n.at);};

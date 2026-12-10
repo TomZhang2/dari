@@ -17,10 +17,10 @@ export type {Plan} from './plan.ts';
 import {primaryCodecs} from './primary-codecs.ts';
 import type {HostPort} from './host.ts';
 export const editorFunctions=[
- 'from','cast_as','project','filter','group_by','group_by_identity','order_by','asc','desc',
+ 'from','from_union!','union_all!','project','filter','group_by','group_by_identity','order_by','asc','desc',
  'top','truncate','into_opt','connect','exists','pair','join','left_join','semi_join','anti_join',
  'union','union_all','intersect','except','distinct','top_per','truncate_per','pivot','include_empty',
- 'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','unwrap_or!',
+ 'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','unwrap_or',
  'deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference',
  'round','concat','case_when','contains','not_contains','starts_with','ends_with','in_subnet','not_in_subnet',
  'to_datetime_utc','to_epoch_millis','to_datetime_tz','utc_bucket','calendar_bucket',
@@ -62,13 +62,13 @@ function expressionHint(n:Node):string|undefined {
  if(n.k==='ref')return (n.displayPath??n.path).map((key:string|number,i:number)=>typeof key==='number'?'['+key+']':(i?'.':'')+key).join('');
  if(n.k==='literal')return n.value===null?'None':typeof n.value==='boolean'?n.value?'True':'False':JSON.stringify(n.value);
  if(n.k==='binary'){const a=expressionHint(n.left),b=expressionHint(n.right);return a&&b?'('+a+' '+n.op+' '+b+')':undefined;}
- if(n.k==='call'){const args=n.args.map(expressionHint);return args.every((a:unknown)=>a!==undefined)?n.name+(n.name==='unwrap_or'?'!':'')+'('+args.join(', ')+')':undefined;}
+ if(n.k==='call'){const args=n.args.map(expressionHint);return args.every((a:unknown)=>a!==undefined)?n.name==='unwrap_or'&&args.length===2?args[0]+' |> unwrap_or('+args[1]+')':n.name+'('+args.join(', ')+')':undefined;}
  return undefined;
 }
 const bool=(n:Node,t:Type)=>{
  if(t.kind==='scalar'&&t.name==='Bool')return;
  const nullable=t.kind==='option'&&t.inner?.name==='Bool',hint=expressionHint(n);
- err(n,'Predicate requires Bool; got '+show(t),nullable?{code:'nullable-predicate',reason:'可空比较或计算可能返回空值，条件需要明确的 True 或 False',suggestion:'仅当空值应表示不满足时，使用 '+(hint?'unwrap_or!('+hint+', False)':'unwrap_or! 为该条件指定 False 默认值')+'；若空值应让条件成立，可选择 True 或单独表达空值条件'}:{code:'predicate-type',reason:'条件必须是 Bool；数值、文本和可选行没有隐式真假转换',suggestion:'数值或文本请显式比较；可空值使用 is_some/is_none；可选行在 tree! 中使用 if let Some 解构'});
+ err(n,'Predicate requires Bool; got '+show(t),nullable?{code:'nullable-predicate',reason:'可空比较或计算可能返回空值，条件需要明确的 True 或 False',suggestion:'仅当空值应表示不满足时，使用 '+(hint?'('+hint+') |> unwrap_or(False)':'unwrap_or 为该条件指定 False 默认值')+'；若空值应让条件成立，可选择 True 或单独表达空值条件'}:{code:'predicate-type',reason:'条件必须是 Bool；数值、文本和可选行没有隐式真假转换',suggestion:'数值或文本请显式比较；可空值使用 is_some/is_none；可选行在 tree! 中使用 if let Some 解构'});
 };
 const compatible=(a:Type,b:Type):boolean=>same(a,b)||a.kind==='option'&&(b.name==='None'||compatible(a.inner!,b))||a.name==='Float'&&b.name==='Int';
 function numericNewtypeConstructor(target:Type,input:Type):string|undefined {
@@ -99,7 +99,7 @@ function modelPresence(root:number,pair:IntentType['pair'],steps:QueryOperation[
  }
  return presence;
 }
-function mismatchDetails(wanted:Type,got:Type):FaultDetails {return got.kind==='option'&&same(wanted,got.inner!)?{code:'nullable-value',reason:'需要非空值，但表达式可能为空',suggestion:'若有业务默认值，用 unwrap_or!；若来自表字段且允许丢弃空值行，在 project 的字段最外层使用 deny_none'}:{code:'type-mismatch',reason:'期望类型与表达式的业务类型或容器形态不一致',suggestion:'保留业务类型约束，核对输入契约和投影；不要只按底层存储类型强行转换'};}
+function mismatchDetails(wanted:Type,got:Type):FaultDetails {return got.kind==='option'&&same(wanted,got.inner!)?{code:'nullable-value',reason:'需要非空值，但表达式可能为空',suggestion:'若有业务默认值，用 unwrap_or；若来自表字段且允许丢弃空值行，在 project 的字段最外层使用 deny_none'}:{code:'type-mismatch',reason:'期望类型与表达式的业务类型或容器形态不一致',suggestion:'保留业务类型约束，核对输入契约和投影；不要只按底层存储类型强行转换'};}
 export function check(source:string,model?:ModelPort,options:CheckOptions={}):Program{
  const diagnostics=new DiagnosticCollector();
  try{return checkProgram(source,model,options,diagnostics);}catch(e){if(e instanceof DiagnosticFailure)throw e;if(e instanceof Fault){diagnostics.report(faultDiagnostic(e,'syntax'));throw new DiagnosticFailure(source,diagnostics.list());}throw e;}
@@ -359,7 +359,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return new Fault(message,node?.sourceStart??node?.at??query.at,{
     end:node?.end,stage:'model',code:'model-optional-predicate',expression:target?hint(target):undefined,reason,
     suggestion:predicate
-     ?'若空值应排除该行，将完整条件写为 unwrap_or!('+condition+', False)。若空值应保留该行，按业务口径选择 True'
+     ?'若空值应排除该行，将完整条件写为 ('+condition+') |> unwrap_or(False)。若空值应保留该行，按业务口径选择 True'
      :'核对 filter 和 exists 的可空谓词，按业务口径为返回 Option(Bool) 的条件指定默认值。'
    });
   }
@@ -470,7 +470,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    suggestion:'若各分支明细可对齐且同一次聚合能保留原口径，先 union_all 明细，再统一 group_by'
   });
   if(/^union_all branch .*requires cast_as/.test(message))return new Fault(message,focus?.start??query.at,{
-   stage:'model',code:'union-alignment',suggestion:'各分支使用同一个 cast_as 目标后再投影。cast_as 后只能引用目标公开成员。若要合并关联实体，使用 connect 后直接投影同一目标数据集的相同成员，并对齐列名和顺序。'
+   stage:'model',code:'union-alignment',suggestion:'用 union_all!(类型, [分支, ...]) 在合并时对齐公共类型，再投影目标公开成员。若要合并关联实体，使用 connect 后直接投影同一目标数据集的相同成员，并对齐列名和顺序。'
   });
   if(/^union_all branch .*Schema mismatch/.test(message))return new Fault(message,focus?.start??query.at,{
    stage:'model',code:'union-schema',suggestion:'按诊断对齐各分支的投影列名、顺序和业务类型'
@@ -630,7 +630,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(n.name==='map_opt'){
     if(n.args.length!==2||n.args[1].k!=='projection')err(n,'map_opt requires an optional row and $.field');
     const input=infer(n.args[0],env,aggregate,groupKeys),projection=n.args[1];
-    if(input.kind!=='option'||input.inner?.kind!=='schema')err(n,'map_opt requires Option(Schema); got '+show(input),{code:'optional-row',reason:'map_opt 消费可选的单行结果，不消费表或普通标量',suggestion:'若业务只需要一行，在原查询中按业务顺序使用 order_by(...) |> top(1) |> into_opt()，再用 $.field 选择字段。若需要多行，保留表并按所需粒度在远端投影'});
+    if(input.kind!=='option'||input.inner?.kind!=='schema')err(n,'map_opt requires Option(Schema); got '+show(input),{code:'optional-row',reason:'map_opt 消费可选的单行结果，不消费表或普通标量',suggestion:'整表聚合等已证明至多一行的查询可直接在末尾接 into_opt()。若要从多行选首行，用 order_by(...) |> top(1) |> into_opt()，再用 $.field 选择字段。'});
     const field=checkedProjection(projection,input.inner!);
     return n.resolvedType=optional(field);
    }
@@ -659,12 +659,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     calculation(n,t,({sum:'Sum',avg:'Mean',min:'Min',max:'Max'} as Record<string,string>)[n.name]);if(n.name==='avg'&&t.kind==='nominal'&&storage(t).type==='Int'&&!t.meanResult)err(n,'Nominal integer avg requires a model-declared floating meanResult',{code:'mean-result-type',reason:'整数业务类型不能保证均值仍为整数',suggestion:'由模型发布对应的浮点业务均值类型；不要剥离业务类型来绕过检查'});if(n.name==='avg'&&t.meanResult&&(!numeric(t.meanResult)||storage(t.meanResult).type!=='Float'||storage(t.meanResult).nullable))err(n,'Model meanResult requires a non-optional floating type',{code:'mean-result-type',reason:'均值可以包含小数；模型应提供浮点业务类型，聚合器统一处理空集',suggestion:'修正模型发布的 meanResult 类型，保留业务身份，不将结果降为原始数值'});return optional(n.name==='avg'?(t.meanResult??(t.kind==='nominal'?t:scalar('Float'))):t);
    }
    if(n.name==='unwrap_or'){
-    if(n.args.length!==2)err(n,'unwrap_or! requires value and fallback');
+    if(n.args.length!==2)err(n,'unwrap_or requires a value and a fallback');
     const a=infer(n.args[0],env,aggregate,groupKeys),b=infer(n.args[1],env,aggregate,groupKeys);
     if(a.kind!=='option'||!compatible(a.inner!,b)){
      const value=expressionHint(n.args[0]),fallback=expressionHint(n.args[1]);
      const types='第一个参数 '+(value??'（表达式）')+': '+show(a)+'；默认值 '+(fallback??'（表达式）')+': '+show(b);
-     err(n,'unwrap_or requires Option(T) and T; got '+show(a)+' and '+show(b),{code:'unwrap_or-types',reason:types+'。'+(a.kind!=='option'?'第一个参数已经是非空值':'默认值必须是与可空值兼容的非空类型'),suggestion:a.kind!=='option'?'仅将此调用替换为 '+(value??'第一个参数')+'；其他 Option 参数的 unwrap_or! 保留':'提供同一业务类型的非空默认值；若需要丢弃空值行，改在投影字段最外层使用 deny_none'});
+     err(n,'unwrap_or requires Option(T) and T; got '+show(a)+' and '+show(b),{code:'unwrap_or-types',reason:types+'。'+(a.kind!=='option'?'第一个参数已经是非空值':'默认值必须是与可空值兼容的非空类型'),suggestion:a.kind!=='option'?'仅将此调用替换为 '+(value??'第一个参数')+'；保留其他可空值的兜底':'提供同一业务类型的非空默认值；若需要丢弃空值行，改在投影字段最外层使用 deny_none'});
     }
     return a.inner!;
    }
@@ -1026,6 +1026,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(type)p.references.push({at:ref.at,path:ref.displayPath??ref.path,type,rootType});
    });
   });
+  if(n.start.name==='union_all!'&&n.branches&&n.steps[0]?.name==='project'){
+   const [project,...steps]=n.steps;
+   if(project.args.length!==1||project.args[0].k!=='object')
+    err(project,'After union_all!, project requires a named record of common fields');
+   n={...n,branches:n.branches.map((branch:Node)=>({...branch,steps:[...branch.steps,project]})),steps};
+  }
   n=expandIdentityAggregates(n);
   const groupIndex: number=n.branches?-1:n.steps.findIndex((step:Node)=>step.name==='group_by');
   let groupKeys:readonly Node[]=[];
@@ -1222,7 +1228,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(value.k==='unary')return {kind:'unary',op:value.op,value:expression(value.value)};
    if(value.k==='call'&&['difference','ratio','growth_rate','contains','not_contains','starts_with','ends_with','is_some','is_none','unwrap_or'].includes(value.name))return {kind:'call',name:value.name,args:value.args.map(expression)};
    function usesNode(v:Node):boolean{return v.k==='ref'&&(aliases.has(v.path[0])||v.path[0]==='out')||v.k==='call'&&v.args.some(usesNode)||v.k==='binary'&&(usesNode(v.left)||usesNode(v.right))||v.k==='unary'&&usesNode(v.value);}
-   if(usesNode(value))err(value,'Computed model expression '+(value.name==='unwrap_or'?'unwrap_or!':value.name??value.k)+' cannot be a query parameter; use a published member or a supported remote expression. For display labels, project the source fields and use figure field mappings');
+   if(usesNode(value))err(value,'Computed model expression '+(value.name??value.k)+' cannot be a query parameter; use a published member or a supported remote expression. For display labels, project the source fields and use figure field mappings');
    return scalarParameter(value);
   }
   function scalarParameter(value:Node):QueryExprType {
@@ -1290,12 +1296,28 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(step.args.length!==1||target.k!=='ref'||target.path.length!==1)err(step,'cast_as requires a published model type symbol');
     const symbol=target.path[0];
     if(!(model!.castTargets?.has(symbol)??Object.hasOwn(model!.types??{},symbol)))err(target,'Unknown published cast target '+symbol);
+    const sources=model!.castTargets?.get(symbol)?.sources;
+    const source=nodes[aliases.get(n.start.path[0])!]?.dataset;
+    if(step.unionAlignment&&sources&&source&&!sources.includes(source.symbol)){
+     err(step,'Dataset '+source.symbol+' cannot align to '+symbol,{
+      code:'union-alignment',end:step.end,reason:'该分支的源 Dataset 未发布到公共类型 '+symbol+' 的映射。'
+     });
+    }
     steps.push({kind:'cast_as',target:symbol});
    }else if(branches&&['group_by','project'].includes(step.name)){
     const [record]=step.args;
     if(step.args.length!==1||record.k!=='object')err(step,step.name+' requires a record');
     const fields:Record<string,QueryExprType>=Object.create(null);
     const groupKey=(value:Node):QueryExprType=>{
+     if(value.k==='call'&&value.name==='case_when'){
+      const [condition,replacement,input]=value.args;
+      if(value.args.length!==3||condition.k!=='binary'||condition.op!=='==')
+       return err(value,'A remote case_when group key requires case_when(column == variant, replacement, column)');
+      const compared=expression(condition.left),original=expression(input);
+      if(compared.kind!=='output'||original.kind!=='output'||compared.name!==original.name)
+       return err(value,'A remote case_when group key must compare and preserve the same projected column');
+      return {kind:'call',name:'case_when',args:[expression(condition),expression(replacement),original]};
+     }
      if(n.regroup&&value.dimensionNullKey){
       const call:QueryExprType={kind:'call',name:value.name,args:value.args.map(expression)};
       modelLocations.set(call,value);
@@ -1338,7 +1360,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(right.kind!=='literal'&&right.kind!=='parameter')err(predicate.right,'Remote grouped comparison requires a scalar');
      const comparison:QueryExprType={kind:'binary',op:predicate.op,left,right};
      if(wrapper&&(wrapper.args.length!==2||wrapper.args[1].k!=='literal'||wrapper.args[1].value!==false))
-      err(wrapper,'Remote grouped comparison requires unwrap_or!(comparison, False) when null means no match');
+      err(wrapper,'Remote grouped comparison requires (comparison) |> unwrap_or(False) when null means no match');
      steps.push({kind:'filter',predicate:wrapper?{kind:'call',name:'unwrap_or',args:[comparison,expression(wrapper.args[1])]}:comparison});
     }
    }else if(['filter','project'].includes(step.name)){

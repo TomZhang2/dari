@@ -30,7 +30,7 @@
 
 四种柱条图的 value_min 可设置轴基线，例如 99.0；条形或柱形上的标注仍是原始数值。图表和 Table 接受空结果并显示“无数据”，Table 保留表头。表格 labels 例如 {label:"类别",value:"数值"}，columns 决定列顺序，例如 [$.label,$.value]，也接受字符串列名。SVG 内嵌最终图表输入的 CSV 和 spec，报告保留这些信息。
 
-表格单元格、分类轴、饼图扇区和系列图例可以使用 `spec.value_labels`。例如 `value_labels: {cls: $.cls.lookup!(class_labels).unwrap_or!("其他")}`。分类和系列按原始值对齐，同名标签可以同时显示。
+表格单元格、分类轴、饼图扇区和系列图例可以使用 `spec.value_labels`。例如 `value_labels: {cls: $.cls.lookup!(class_labels) |> unwrap_or("其他")}`。分类和系列按原始值对齐，同名标签可以同时显示。
 
 ## 分类标签示例
 
@@ -54,12 +54,12 @@ answer tree! {
         PieChart(data = class_rows, spec = {
             x: $.cls,
             value: $.total,
-            value_labels: {cls: $.cls.lookup!(class_labels).unwrap_or!("未标注分类")}
+            value_labels: {cls: $.cls.lookup!(class_labels) |> unwrap_or("未标注分类")}
         })
     ]
 };
 ```
 
-同一配置也适用于表格单元格、分类轴和系列图例，原值保留其身份与排序。键使用输入字段的业务类型并保持唯一，展示标签为静态文本。未命中时可用 `unwrap_or!` 给出文本兜底，也可沿用原值的显示。
+同一配置也适用于表格单元格、分类轴和系列图例，原值保留其身份与排序。键使用输入字段的业务类型并保持唯一，展示标签为静态文本。未命中时可用 `unwrap_or` 给出文本兜底，也可沿用原值的显示。
 
 Table 的列配置写 spec = {columns:[$.label,$.n]}，也接受字符串列名列表 ["label","n"]；裸标识 [label,n] 表示静态绑定引用。spec 的结构、字段选择和格式枚举在检查期确定；formats 中 time_zone 可引用已准备的非空 TimeZone，如 ctx.tz。字段必须存在于 data 的行 Schema。

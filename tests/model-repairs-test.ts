@@ -77,9 +77,9 @@ assert.equal(aggregateFinding.code,'remote-aggregate-group-by');
 assert.equal(missingGroup.slice(aggregateFinding.at,aggregateFinding.end),'count()');
 assert.match(aggregateFinding.suggestion!,/group_by\(\{\}\)/);
 const optional='data picked:Option(demo::TenantId)=None;data result=query_remote! {let a=from(demo::DeviceKpi);let filtered=a |> filter(a.name == "A") |> filter(a.tenant_id == picked);let output=filtered |> project({name:a.name});output |> order_by(asc(output.name)) |> top(5)};answer tree! {Answer []};';
-const parameter=rejected(optional,'Nullable filter parameter requires explicit unwrap_or!(comparison, False) or True','a.tenant_id == picked');
+const parameter=rejected(optional,'Nullable filter parameter requires explicit (comparison) |> unwrap_or(False) or True','a.tenant_id == picked');
 assert.equal(parameter.code,'model-optional-predicate');
-assert.match(parameter.suggestion!,/unwrap_or!\(a.tenant_id == picked, False\)/);
+assert.match(parameter.suggestion!,/\(a.tenant_id == picked\) \|> unwrap_or\(False\)/);
 assert(!parameter.suggestion!.includes('a.name'));
 assert.equal(parameter.at,optional.indexOf('a.tenant_id'));
 const bool=rejected(optional,'Predicate requires Bool; got Option(Bool)','a.tenant_id == picked');
@@ -87,20 +87,20 @@ assert.equal(bool.code,'model-optional-predicate');assert.match(bool.reason!,/�
 const peerPredicate='b.tenant_id == request.picked';
 const exists=optional.replace('data picked:Option(demo::TenantId)=None;', 'data request:Schema({picked:Option(demo::TenantId)})=input();').replace(
  'let filtered=a |> filter(a.name == "A") |> filter(a.tenant_id == picked)',
- 'let b=from(demo::DeviceKpi);let filtered=a |> exists(demo::Peer, a, b, b.tenant_id == request.picked) |> filter(unwrap_or!(a.tenant_id == request.picked, False))'
+ 'let b=from(demo::DeviceKpi);let filtered=a |> exists(demo::Peer, a, b, b.tenant_id == request.picked) |> filter((a.tenant_id == request.picked) |> unwrap_or(False))'
 );
 for(const location of [peerPredicate,undefined]){
  const diagnostic=rejected(exists,'Predicate requires Bool; got Option(Bool)',location);
  assert.equal(diagnostic.expression,peerPredicate,JSON.stringify(diagnostic));
  assert.equal(diagnostic.at,exists.indexOf(peerPredicate));
- assert.match(diagnostic.suggestion!,/unwrap_or!\(b.tenant_id == request\.picked, False\)/);
+ assert.match(diagnostic.suggestion!,/\(b.tenant_id == request\.picked\) \|> unwrap_or\(False\)/);
  assert(!diagnostic.suggestion!.includes('a.tenant_id'));
 }
 const compound=optional.replace('data picked:Option(demo::TenantId)=None;', 'data request:Schema({picked:Option(demo::TenantId)})=input();').replace('filter(a.name == "A") |> ', '').replace('filter(a.tenant_id == picked)', 'filter(a.tenant_id == request.picked || a.tenant_id != request.picked)');
 const compoundDiagnostic=rejected(compound,'Predicate requires Bool; got Option(Bool)','a.tenant_id == request.picked');
 assert.equal(compoundDiagnostic.expression,'a.tenant_id == request.picked || a.tenant_id != request.picked');
 assert.equal(compoundDiagnostic.reason!.match(/是可空参数/g)?.length,2);
-assert.match(compoundDiagnostic.suggestion!,/unwrap_or!\(a.tenant_id == request\.picked \|\| a.tenant_id != request\.picked, False\)/);
+assert.match(compoundDiagnostic.suggestion!,/\(a.tenant_id == request\.picked \|\| a.tenant_id != request\.picked\) \|> unwrap_or\(False\)/);
 // Context diagnoses discriminate Table from an already optional row.
 const table=analyze('data rows=table([{n:1}]);data picked=take_opt(rows);answer tree! {Answer []};').diagnostics[0];
 assert.equal(table.code,'plan-operator-context');assert.match(table.suggestion!,/from\(rows\)/);

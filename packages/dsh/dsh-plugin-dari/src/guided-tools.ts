@@ -62,8 +62,15 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       });
       const relatedDatasets=new Set<string>();
       for(const item of data.items){
-        if(item.kind==='AbstractDatasetUnion')
+        if(item.kind==='AbstractDatasetUnion'){
           for(const id of item.facts.datasets)relatedDatasets.add(id);
+        }
+        if(item.kind==='AbstractDatasetUnion'||item.kind==='AbstractDatasetUnionRelation'){
+          for(const relation of item.facts.relations??[]){
+            relatedDatasets.add(relation.peer);
+            for(const entry of relation.coverage)relatedDatasets.add(entry.dataset);
+          }
+        }
         if(item.facts.virtualSubDataset)relatedDatasets.add(item.facts.virtualSubDataset.parent);
         for(const child of item.facts.virtualSubDatasets??[])relatedDatasets.add(child.dataset);
       }
@@ -84,6 +91,12 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
           item.facts.datasetSymbols=item.facts.datasets.map(datasetSymbol);
           if(item.facts.attributes)item.facts.attributeSymbols=Object.fromEntries(
             Object.entries(item.facts.attributes).map(([name,ids])=>[name,(ids as string[]).map(datasetSymbol)]));
+        }
+        if(item.kind==='AbstractDatasetUnion'||item.kind==='AbstractDatasetUnionRelation'){
+          for(const relation of item.facts.relations??[]){
+            relation.peerSymbol=datasetSymbol(relation.peer);
+            for(const coverage of relation.coverage)coverage.symbol=datasetSymbol(coverage.dataset);
+          }
         }
         if(item.facts.virtualSubDataset){
           const parent=item.facts.virtualSubDataset.parent;
@@ -185,14 +198,17 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
     if(name==='routes'){
       const {from,to,via}=args;
       if(typeof from!=='string'||typeof to!=='string'||(via!==undefined&&(!Array.isArray(via)||via.some(id=>typeof id!=='string'))))
-        throw new Error('routes requires from and to Dataset IDs and an optional ordered via array');
+        throw new Error('routes requires public Dataset symbols in from, to and optional via');
       const ids=[...new Set([from,to,...(via??[])])];
-      const publicIds=ids.filter(id=>id.includes('::')&&!index.knowledge.abstractDatasetUnions?.has(id));
-      const resolved=infoContracts&&publicIds.length
-        ?await infoContracts(publicIds.map(id=>({id,kind:'Symbol',symbol:id})),exec) as Record<string,{knowledgeId?:string}>
-        :{};
+      for(const id of ids){
+        if(!/^[A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_][A-Za-z_0-9]*)+$/.test(id))
+          throw new Error('Use a public Dataset symbol from dari_kg_discover, such as ic::CURRENT_ALARM. Invalid route endpoint '+JSON.stringify(id));
+        if(index.knowledge.abstractDatasetUnions?.has(id))
+          throw new Error('Choose a concrete Dataset from '+id+' using dari_kg_info');
+      }
+      if(!infoContracts)throw new Error('Published Dataset resolution is unavailable');
+      const resolved=await infoContracts(ids.map(id=>({id,kind:'DatasetSymbol',symbol:id})),exec) as Record<string,{knowledgeId?:string}>;
       const endpoint=(id:string)=>{
-        if(index.knowledge.abstractDatasetUnions?.has(id)||!id.includes('::'))return id;
         const root=resolved[id]?.knowledgeId;
         if(!root||!/^datasets\/[^/]+$/.test(root))throw new Error('Unknown published Dataset: '+id);
         return root;
@@ -205,7 +221,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       for(const path of data.paths)for(const edge of path.edges){
         points.set(edge.relation,{id:edge.relation,kind:'Relation',relation:decodeURIComponent(edge.relation.slice('relations/'.length))});
       }
-      const contracts=infoContracts&&points.size
+      const contracts=points.size
         ?await infoContracts([...points.values()],exec) as Record<string,{dataset?:string;symbol?:string}>
         :{};
       const labels=Object.fromEntries(Object.entries(contracts).flatMap(([id,contract])=>{
@@ -233,8 +249,8 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
     },
     {
       name:'dari_kg_routes',
-      description:'Find the shortest cycle-free relationship paths satisfying {from,to,via?}, using exact Dataset or Entity IDs from discovery, such as datasets/network_device. Use concrete Dataset members when routing from a union. Entity nodes resolve through datasets carrying their identity. via is an optional ordered list of required nodes. No fixed hop limit. Returns at most 20 paths from the first matching depth in stable order, with full node/relation IDs, declared edge direction, traversal cardinality, and whether each relation has a model guard. Reports unreachable endpoints, truncated results, or an incomplete search when the waypoint search budget is exhausted. These declarations do not prove aggregation safety: read the relevant measure constraints with dari_kg_info and validate the query with dari_check.',
-      parameters:{type:'object',properties:{from:{type:'string'},to:{type:'string'},via:{type:'array',items:{type:'string'}}},required:['from','to'],additionalProperties:false},
+      description:'Find the shortest cycle-free relationship paths between concrete Datasets. Copy the exact public Dataset symbols shown by dari_kg_discover or dari_kg_info, for example {from:"ic::CURRENT_ALARM",to:"ic::STORAGE_DEVICE"}. Optional via is an ordered array of public Dataset symbols. Results show the relation symbols, declared direction, cardinality and model guards. Read relevant measure constraints with dari_kg_info and validate the query with dari_check.',
+      parameters:{type:'object',properties:{from:{type:'string',description:'Public source Dataset symbol, e.g. ic::CURRENT_ALARM'},to:{type:'string',description:'Public target Dataset symbol, e.g. ic::STORAGE_DEVICE'},via:{type:'array',items:{type:'string',description:'Public Dataset symbol'}}},required:['from','to'],additionalProperties:false},
       output:{schema:OBJECT_OUTPUT,render:renderRoutes},
       async execute(raw,exec){return method('routes',check(raw,['from','to','via']),exec);},
     },

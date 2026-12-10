@@ -13,7 +13,7 @@ for(const op of ['join','left_join','semi_join'])assert.deepEqual(run(input+`let
 assert.deepEqual(run(input+'let result=a |> anti_join(b,a.id==b.id) |> project({id:a.id});result |> order_by(asc(result.id)) |> top(10)'),[]);
 for(const [op,count]of [['union',2],['union_all',4],['intersect',2],['except',0]] as const)assert.equal(run(input+`let result=a |> ${op}(b);result |> order_by(asc(result.id)) |> top(10)`).length,count);
 assert.deepEqual(run(input+'let c=from(src);let result=a |> join(b,concat(a.id,"")==concat(b.id,"")) |> join(c,b.id==c.id) |> project({id:a.id,name:c.name});result |> order_by(asc(result.id)) |> top(10)'),[{id:'a',name:'A'},{id:'b',name:'B'}]);
-assert.deepEqual(run(input+'let c=from(src);let result=a |> left_join(b,a.id==b.id) |> join(c,unwrap_or!(b.id,"")==c.id) |> project({id:a.id,name:c.name});result |> order_by(asc(result.id)) |> top(10)'),[{id:'a',name:'A'},{id:'b',name:'B'}]);
+assert.deepEqual(run(input+'let c=from(src);let result=a |> left_join(b,a.id==b.id) |> join(c,(b.id |> unwrap_or(""))==c.id) |> project({id:a.id,name:c.name});result |> order_by(asc(result.id)) |> top(10)'),[{id:'a',name:'A'},{id:'b',name:'B'}]);
 assert.deepEqual(run(input+'let c=from(src);let d=from(src);let left=a |> join(b,a.id==b.id);let right=c |> join(d,c.id==d.id);let result=left |> left_join(right,a.id==c.id) |> project({id:a.id,name:d.name});result |> order_by(asc(result.id)) |> top(10)'),[{id:'a',name:'A'},{id:'b',name:'B'}]);
 assert.equal(run(input+'let c=from(src);let result=a |> union_all(b) |> intersect(c);result |> order_by(asc(result.id)) |> top(10)').length,2);
 assert.throws(()=>compile(input+'join({a,b},a.id==b.id)'),/requires a pipeline input/);

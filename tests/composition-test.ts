@@ -29,7 +29,7 @@ assert.deepEqual(run(`|> project({id:a.id,score:a.score}).as!(out) |> order_by(d
 assert.deepEqual(run(`|> project({id:a.id,score:a.score}).as!(out) |> order_by(desc(out.score)) |> top(3)
  |> filter(out.score > 20.0) |> order_by(asc(out.id)) |> top(1)`),[{id:2,score:30}]);
 assert.deepEqual(run(`|> project({id:a.id, score:a.score}).as!(out) |> project({total:sum(out.score)}).as!(out)
- |> filter(unwrap_or!(out.total,0.0) > 0.0)`),[{total:100}]);
+ |> filter((out.total |> unwrap_or(0.0)) > 0.0)`),[{total:100}]);
 assert.equal(show(compile('|> project({id:a.id}).as!(out) |> order_by(asc(out.id)) |> top(2)').bindings.get('rows')!.type),'Table(Schema({id: Int}))');
 assert.throws(()=>compile('|> project({id:a.id}).as!(out) |> project({score:a.score}).as!(out) |> order_by(asc(out.score)) |> top(2)'),/not an input/);
 assert.throws(()=>compile('|> project({id:a.id}).as!(out) |> filter(out.missing > 1) |> order_by(asc(out.id)) |> top(2)'),/Unknown field/);

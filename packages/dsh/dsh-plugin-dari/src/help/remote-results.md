@@ -4,7 +4,7 @@
 
 远端 project 接受已发布成员及模型支持的分桶、时间转换、deny_none。展示标签使用图表或表格的 `spec.value_labels`。
 
-远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `unwrap_or!(row.status in [...], False)` 表达空值不匹配。
+远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `(row.status in [...]) |> unwrap_or(False)` 表达空值不匹配。
 
 维度筛选作用于聚合前原始行，独立的度量 filter 作用于聚合后；支持多个度量 filter。维度比较采用 `成员 比较符 参数`，可连续 filter 或嵌套 `&&` 或 `||`；文本筛选使用 `contains`、`not_contains`、`starts_with` 或 `ends_with`，参数为成员和 String 值，不区分 ASCII 大小写。参数用声明的逻辑类型，例如 EpochMillis(...)、模型 newtype 或 Type::Variant。模型检查字段是否允许对应算子。排序可引用未投影成员；聚合后只能按已有分组键、已按身份分组的节点维度或聚合度量排序，模型拒绝会改变分组口径的隐藏排序。
 
@@ -14,7 +14,7 @@
 
 远端 `truncate_per` 使用与 `top_per` 相同的参数。每行带有该组的 `partition_total_count` 和 `partition_fetched_count`。分区键须有有限类型域，末尾的全局排序和限行须覆盖各组返回行数的上界。
 
-query_remote! 的行级 filter 可用 `is_some(a.optional_dimension)` 筛选非空值，`is_none(a.optional_dimension)` 筛选空值。可用 `&&` 或 `||` 与其他维度条件组合。使用模型发布的可空、可筛选维度成员；空字符串仍属于非 NULL，不等同于无数据。可空性包括字段声明和可选 Relation 引入的缺失；`is_some` 和 `is_none` 仅筛行，不自动改变输出字段类型，需要非空列时投影使用 deny_none。这些条件在数据库内执行。可空标量参数可以保留身份下钻，例如 `filter((a.item_id == selected_id).unwrap_or!(False))`：Some(id) 精确匹配，None 配 False 返回空集，配 True 接受未知条件；None 不会取消筛选。参数保留业务类型及内部 codec。聚合度量阈值仍要求非空参数。
+query_remote! 的行级 filter 可用 `is_some(a.optional_dimension)` 筛选非空值，`is_none(a.optional_dimension)` 筛选空值。可用 `&&` 或 `||` 与其他维度条件组合。使用模型发布的可空、可筛选维度成员；空字符串仍属于非 NULL，不等同于无数据。可空性包括字段声明和可选 Relation 引入的缺失；`is_some` 和 `is_none` 仅筛行，不自动改变输出字段类型，需要非空列时投影使用 deny_none。这些条件在数据库内执行。可空标量参数可以保留身份下钻，例如 `filter((a.item_id == selected_id) |> unwrap_or(False))`：Some(id) 精确匹配，None 配 False 返回空集，配 True 接受未知条件；None 不会取消筛选。参数保留业务类型及内部 codec。聚合度量阈值仍要求非空参数。
 
 远端查询中的参数表达式若不引用模型节点，会在本地计算并携带类型传入模型，例如 `a.ts >= to_datetime_utc(days[0].start.epoch_millis)`。引用模型列的时间转换由模型检查与执行。
 

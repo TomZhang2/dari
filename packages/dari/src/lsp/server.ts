@@ -99,13 +99,13 @@ export class LanguageServer {
    if(type)return {contents:renderDataHover(word.name,formatType(type)),range};
    if(published)return {contents:renderTypeHover(word.name,formatType(published.fields?published:published.inner??published)),range};
    if(!type&&Object.hasOwn(typeConstructors,word.name))return reply({signature:word.name,description:typeConstructors[word.name]});
-   const union=model?.abstractDatasetUnions?.get(word.name);
+   const union=model?.abstractDatasetUnions?.get(word.name)??[...model?.abstractDatasetUnions?.values()??[]].find(item=>item.all===word.name);
    if(union)return reply({
-    signature:union.rowType?union.id+': AbstractDatasetUnion('+union.rowType+')':'AbstractDatasetUnion '+union.id,
+    signature:word.name===union.all?'from_union!('+union.rowType+', '+union.all+')':union.rowType?union.id+': AbstractDatasetUnion('+union.rowType+')':'AbstractDatasetUnion '+union.id,
     details:union.datasets.map(id=>Object.values(model!.datasets).find(member=>member.id===id)?.symbol??id)
    });
    const cast=model?.castTargets?.get(word.name);
-   if(cast)return reply({signature:'cast_as('+word.name+')',details:cast.dimensions.map(d=>'`'+d.name+'`：`'+d.type_name+'`')});
+   if(cast)return reply({signature:'from_union!('+word.name+', [Dataset, ...])',details:cast.dimensions.map(d=>'`'+d.name+'`：`'+d.type_name+'`')});
    if(dataset)return reply({signature:dataset.rowType?dataset.symbol+': Dataset('+dataset.rowType+')':'Dataset '+dataset.symbol,details:Object.entries(dataset.members).map(([name,m])=>'`'+name+'`：`'+formatType(m.type)+'`')});
    return null;
   }
@@ -145,9 +145,10 @@ export class LanguageServer {
   visible(doc,at).forEach(e=>add(e.name,e.kind==='type'?7:6,typeOf(doc,e.name,at)?show(typeOf(doc,e.name,at)!):e.kind));
   Object.values(model?.datasets??{}).forEach(dataset=>add(dataset.symbol,6,dataset.rowType?'Dataset('+dataset.rowType+')':'Dataset'));
   for(const union of model?.abstractDatasetUnions?.values()??[]){
+   if(union.all)add(union.all,6,'Dataset 成员清单');
    if(union.members)add(union.id,6,union.rowType?'AbstractDatasetUnion('+union.rowType+')':'AbstractDatasetUnion');
   }
-  for(const name of model?.castTargets?.keys()??[])add(name,7,'cast_as');
+  for(const name of model?.castTargets?.keys()??[])add(name,7,'from_union!');
   Object.keys(model?.relations??{}).forEach(name=>add(name,6,'Relation'));
   add('Context',9,'context! 选择器命名空间');
   for(const [name,c]of Object.entries(contextSelectors))add(name,20,show(c.type));

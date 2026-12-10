@@ -4,11 +4,11 @@
 
 ## 声明与类型
 
-`data name = expr;` 声明数据节点，`report name = tree! { Report [...] };` 声明报告，唯一交付根写 `answer tree! { Answer [...] };`。顶层 `data` 或纯 `do { let x = ...; x }` 可以准备时间边界和标量。行末注释用 `#`。对象字段用 `:`，展示组件属性用 `=`。`!` 表示专门语法，例如 `query_remote! { ... }`、`unwrap_or!(expr, False)` 和 `expr.unwrap_or!(False)`。
+`data name = expr;` 声明数据节点，`report name = tree! { Report [...] };` 声明报告，唯一交付根写 `answer tree! { Answer [...] };`。顶层 `data` 或纯 `do { let x = ...; x }` 可以准备时间边界和标量。行末注释用 `#`。对象字段用 `:`，展示组件属性用 `=`。`!` 表示专门语法，例如 `query_remote! { ... }`、`from_union!(Type, [Dataset, ...])`。
 
 用 `dari_kg_info` 查 Dataset、Relation、成员和类型的公开符号。行的粒度由来源和关系决定，身份由契约声明。按字段 `group_by({...})` 后每组一行，用 `project` 输出分组键和 `count()`、`avg(列)` 等计算。按模型身份分组用 `group_by_identity(node)`。相同显示名称可以对应不同身份。枚举作为排序键时，模型须声明其业务顺序。
 
-`Option(T)` 表示可空值，`Bool` 筛选条件需明确空值行为。例如 `unwrap_or!(条件, False)` 将空值视为不匹配。已证明的远端结果上界为 500 行，单个表格或图表至多接收 110 行。需要前 N 名时按业务排序后用 `top(N)`。
+`Option(T)` 表示可空值，`Bool` 筛选条件需明确空值行为。例如 `(条件) |> unwrap_or(False)` 将空值视为不匹配。已证明的远端结果上界为 500 行，单个表格或图表至多接收 110 行。需要前 N 名时按业务排序后用 `top(N)`。
 
 ## 完整分析稿
 

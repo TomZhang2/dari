@@ -60,10 +60,10 @@ data topname = query_remote! {
 
 在模型发布了带域的解析身份时，可对分组结果写 `rows |> lookup_identity(rows.id, rows.domain, "name")`。模型检查两列是否来自该身份及其域，并检查身份目标的台账键。查询保留原排名和行数，未找到台账名称时返回 `None`。可在补名后按结果列排序并用 `top` 或 `truncate` 限制最终返回行数。
 
-远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `unwrap_or!(row.status in [...], False)` 表达空值不匹配。
+远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `(row.status in [...]) |> unwrap_or(False)` 表达空值不匹配。
 
 
-有限算术、lookup、unwrap_or!、round、concat、case_when、is_some/is_none 和记录映射放在前序表达式或 query_local!。语言不开放手写函数、递归、循环和任意代码执行。tree! 组织组件、文本、引用和展示条件，UseValue 只接受 a.b.c 形式的直接标量引用。
+有限算术、lookup、unwrap_or、round、concat、case_when、is_some/is_none 和记录映射放在前序表达式或 query_local!。语言不开放手写函数、递归、循环和任意代码执行。tree! 组织组件、文本、引用和展示条件，UseValue 只接受 a.b.c 形式的直接标量引用。
 
 远端按封闭枚举分类统计，并按数量降序展示完整分组。枚举能证明结果符合展示上界时，可省略 `take`。需要取前 N 且数量可能并列时，追加模型发布的稳定排序键。饼图直接使用查询结果。分类标签在图表的 `spec.value_labels` 中映射。
 
@@ -85,17 +85,17 @@ answer tree! {
         PieChart(data = class_rows, spec = {
             x: $.cls,
             value: $.total,
-            value_labels: {cls: $.cls.lookup!(class_labels).unwrap_or!("未标注分类")}
+            value_labels: {cls: $.cls.lookup!(class_labels) |> unwrap_or("未标注分类")}
         })
     ]
 };
 ```
 
-同一配置也适用于表格单元格、分类轴和系列图例，原值保留其身份与排序。键使用输入字段的业务类型并保持唯一，展示标签为静态文本。未命中时可用 `unwrap_or!` 给出文本兜底，也可沿用原值的显示。
+同一配置也适用于表格单元格、分类轴和系列图例，原值保留其身份与排序。键使用输入字段的业务类型并保持唯一，展示标签为静态文本。未命中时可用 `unwrap_or` 给出文本兜底，也可沿用原值的显示。
 
 映射结果参与本地计算时，使用 `value.lookup!(labels)`。它返回 `Option(T)`，其中 `T` 是映射表的统一值类型。映射表须为非空静态数组，输入为空或未命中时返回 `None`。
 
-`case_when(condition, then_value, else_value)` 恰好接收三个参数，条件必须为非空 Bool，两支结果类型须兼容。多个条件嵌套于 else_value，例如 `case_when(a, "甲", case_when(b, "乙", "其他"))`。可空比较产生 Option(Bool)，空值表示不命中时用 `unwrap_or!(原条件, False)`；空值语义由业务决定。
+`case_when(condition, then_value, else_value)` 恰好接收三个参数，条件必须为非空 Bool，两支结果类型须兼容。多个条件嵌套于 else_value，例如 `case_when(a, "甲", case_when(b, "乙", "其他"))`。可空比较产生 Option(Bool)，空值表示不命中时用 `(原条件) |> unwrap_or(False)`；空值语义由业务决定。
 
 本地 `ratio(a,b)` 与 `growth_rate(a,b)` 返回 Option(Ratio)，保留比例类型、受限算子及百分比展示语义；输入为空时返回 None，ratio 分母为零、growth_rate 基线非正时也返回 None。非空 Float 可显式构造 `Ratio(value)`，例如 Ratio(0.12) 展示为 12%；构造器不直接接受 Option(Float)，需要先按业务处理空值，不擅自补零。投影、round、avg/min/max 保留 Ratio；difference 在兼容的名义类型之间计算并保留该类型，包括 Percent 与 Ratio。计算结果的空值不因展示而补零。普通记录字段先在 data/do 中绑定，再用 UseValue(ref = prepared_value) 展示，无需构造占位表。
 
@@ -108,12 +108,12 @@ $.field 是组件中的受限字段投影语法。检查器记录输入 Schema �
 
 ## 空值默认值与标量引用
 
-`&&` 和 `||` 接受 `Bool` 和 `Option(Bool)`。两个操作数均为 `Bool` 时结果为 `Bool`，任一操作数可空时结果为 `Option(Bool)`。按 SQL 三值逻辑，`False && unknown` 为 `False`，`True || unknown` 为 `True`。`filter` 和 `if` 要求 `Bool`，可用 `unwrap_or!` 显式处理未知结果。
+`&&` 和 `||` 接受 `Bool` 和 `Option(Bool)`。两个操作数均为 `Bool` 时结果为 `Bool`，任一操作数可空时结果为 `Option(Bool)`。按 SQL 三值逻辑，`False && unknown` 为 `False`，`True || unknown` 为 `True`。`filter` 和 `if` 要求 `Bool`，可用 `unwrap_or` 显式处理未知结果。
 
-`unwrap_or!(value, default_expr)` 接收 Option(T) 和同一业务类型的 T，结果为 T。后置宏 `value.unwrap_or!(default_expr)` 展开为相同的前置形式；只有值为空时才求值默认表达式。普通计算和 query_local! 均支持，query_local! 中 lower 为 SQL COALESCE。query_remote! 的行级维度条件支持显式默认值：`filter((a.tenant_id == selected_tenant).unwrap_or!(False))`。可空参数为 None 时比较结果为空，由 False 默认值排除该行；True 默认值则接受未知条件。None 不会取消筛选。参数保留业务类型与内部 codec，模型负责检查；聚合度量阈值仍要求非空参数。
+`value |> unwrap_or(default_expr)` 接收 Option(T) 和同一业务类型的 T，结果为 T。只有值为空时才求值默认表达式。普通计算和 query_local! 均支持，query_local! 中 lower 为 SQL COALESCE。query_remote! 的行级维度条件支持显式默认值：`filter((a.tenant_id == selected_tenant) |> unwrap_or(False))`。可空参数为 None 时比较结果为空，由 False 默认值排除该行；True 默认值则接受未知条件。None 不会取消筛选。参数保留业务类型与内部 codec，模型负责检查；聚合度量阈值仍要求非空参数。
 
 ```text
-data prepared = { cpu: map_opt(highest, $.cpu).unwrap_or!(default_cpu) };
+data prepared = { cpu: map_opt(highest, $.cpu) |> unwrap_or(default_cpu) };
 answer tree! { Answer [UseValue(ref = prepared.cpu)] };
 ```
 
@@ -293,7 +293,7 @@ query_local! { ... } 使用关系计划专用语法。query_remote!、query_loca
 
 每条反馈定位到行列和数据/展示节点，描述实际与期望的类型或能力。关键类型与计划检查直接产生稳定的错误类别、原因和修复建议；文本统一渲染，保留多个独立错误并抑制上游失败引发的重复错误。其余错误保留原始描述，只有能确定修复方式时才补建议。
 
-可空条件必须显式决定空值含义：若空值表示不满足，可用 unwrap_or!(原条件, False)；若需保留相应行，则按业务选择 True 或独立表达空值条件。反馈尽可能引用作者原始表达式，不泄露内部计划别名。建议不会替作者选择排序字段、默认值或统计口径，不通过删条件、剥离业务类型、扩大上界来绕过检查。
+可空条件必须显式决定空值含义：若空值表示不满足，可用 (原条件) |> unwrap_or(False)；若需保留相应行，则按业务选择 True 或独立表达空值条件。反馈尽可能引用作者原始表达式，不泄露内部计划别名。建议不会替作者选择排序字段、默认值或统计口径，不通过删条件、剥离业务类型、扩大上界来绕过检查。
 
 同一稿件及契约下，check 通过而 submit 失败，默认视为实现缺陷。凡由源码、静态配置和已发布契约决定的失败，均须在检查阶段报告。算子已获准但执行器缺少对应实现、SQL lowering 生成不可执行的 SQL、模型结果违反已证明的契约，均属于实现缺陷。
 

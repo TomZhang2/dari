@@ -6,6 +6,7 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
   const unions=new Map<string,AbstractDatasetUnion>();
   for(const declaration of value){
     if(!isRecord(declaration)||typeof declaration.id!=='string'||!declaration.id||unions.has(declaration.id)||
+       (declaration.all!==undefined&&(typeof declaration.rowType!=='string'||declaration.all!==declaration.rowType+'::ALL'))||
        (declaration.rowType!==undefined&&(typeof declaration.rowType!=='string'||!declaration.rowType.trim()))||
        !Array.isArray(declaration.names)||!declaration.names.length||
        declaration.names.some(name=>typeof name!=='string'||!name.trim())||
@@ -24,10 +25,44 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
            new Set(member.fields.map(field=>field[0])).size!==member.fields.length)
           throw Error('Invalid abstract dataset union member mapping');
         seen.add(member.dataset);
-        return {dataset:member.dataset,fields:member.fields};
+        const fields=member.fields as [string,string][];
+        const constants=member.constants;
+        if(constants!==undefined&&(!Array.isArray(constants)||
+          constants.some(entry=>!Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string'||
+            typeof entry[1]!=='string'||!entry[1].includes('::')||
+            !fields.some(field=>field[0]===entry[0]&&field[1]===''))||
+          new Set(constants.map(entry=>entry[0])).size!==constants.length))
+          throw Error('Invalid abstract dataset union constants');
+        return {dataset:member.dataset,fields,constants:constants as [string,string][]|undefined};
       });
     }
-    unions.set(declaration.id,{id:declaration.id,rowType:typeof declaration.rowType==='string'?declaration.rowType:undefined,names:declaration.names,datasets,members});
+    let relations:AbstractDatasetUnion['relations'];
+    if(declaration.relations!==undefined){
+      if(!members||!Array.isArray(declaration.relations))throw Error('Invalid abstract dataset union relations');
+      const symbols=new Set<string>();
+      relations=declaration.relations.map(relation=>{
+        if(!isRecord(relation)||typeof relation.symbol!=='string'||!relation.symbol||symbols.has(relation.symbol)||
+           typeof relation.peer!=='string'||!hasDataset(relation.peer)||!Array.isArray(relation.members))
+          throw Error('Invalid abstract dataset union relation');
+        symbols.add(relation.symbol);
+        const seen=new Set<string>();
+        const mappings=relation.members.map(mapping=>{
+          if(!isRecord(mapping)||typeof mapping.dataset!=='string'||!datasets.includes(mapping.dataset)||seen.has(mapping.dataset)||
+             (mapping.absent===true?(mapping.relation!==undefined||mapping.reversed!==undefined):
+               (mapping.absent!==undefined||typeof mapping.relation!=='string'||!mapping.relation||
+                (mapping.reversed!==undefined&&typeof mapping.reversed!=='boolean'))))
+            throw Error('Invalid abstract dataset union relation member');
+          seen.add(mapping.dataset);
+          if(mapping.absent===true)return {dataset:mapping.dataset,absent:true};
+          return {dataset:mapping.dataset,relation:mapping.relation as string,reversed:mapping.reversed===true};
+        });
+        return {symbol:relation.symbol,peer:relation.peer,members:mappings};
+      });
+    }
+    if(declaration.all&&[...unions.values()].some(union=>union.all===declaration.all))
+      throw Error('Duplicate abstract dataset union member list '+declaration.all);
+    unions.set(declaration.id,{id:declaration.id,all:typeof declaration.all==='string'?declaration.all:undefined,
+      rowType:typeof declaration.rowType==='string'?declaration.rowType:undefined,names:declaration.names,datasets,members,relations});
   }
   return unions;
 }

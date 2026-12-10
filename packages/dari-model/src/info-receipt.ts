@@ -37,7 +37,12 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
   }else if(item.kind==='Type'&&c.cast){
     for(const dimension of c.cast.dimensions)lines.push('dimension '+dimension.name+': '+dimension.type_name);
     for(const measure of c.cast.measures)lines.push('measure '+measure.name+': '+measure.type_name);
-    lines.push('cast_as sources '+c.cast.sources.join(', '));
+    if(c.memberList){
+      lines.push('全量成员清单 `'+c.memberList.symbol+'`');
+      lines.push('全量查询 `from_union!('+c.type+', '+c.memberList.symbol+')`');
+      lines.push('成员 '+c.memberList.members.map((member:string)=>'`'+member+'`').join('、'));
+      lines.push('公共关系覆盖见 `'+c.memberList.symbol+'`');
+    }
   }else if(item.kind==='Type'&&c.variants?.length){
     const labels=new Map<string,string>();
     if(Array.isArray(facts.variants))for(const variant of facts.variants){
@@ -82,13 +87,36 @@ ${manual.body}`);
   for(const item of value.data.items){
     const c=item.dari;
     const heading=(item.kind==='Dataset'?c?.dataset:undefined)??item.requestedSymbol??(c?.dataset&&c?.symbol?(c.rowType??c.dataset)+'::'+c.symbol:c?.symbol??c?.typeSymbol??c?.dataset??item.id);
-    if(item.kind==='AbstractDatasetUnion'){
+    if(item.kind==='AbstractDatasetUnion'||item.kind==='AbstractDatasetUnionRelation'){
+      const relations=(item.facts.relations??[]).flatMap((relation:{
+        symbol:string;peer:string;peerSymbol?:string;coverage:{dataset:string;symbol?:string;status:string}[]
+      })=>{
+        const labels:Record<string,string>={mapped:'已建模',absent:'明确无此关系',unmodeled:'尚未建模'};
+        return ['- `'+relation.symbol+'` → `'+(relation.peerSymbol??relation.peer)+'`',
+          ...Object.entries(labels).flatMap(([status,label])=>{
+            const members=relation.coverage.filter(member=>member.status===status);
+            return members.length?['  - '+label+' '+members.map(member=>'`'+(member.symbol??member.dataset)+'`').join('、')]:[];
+          })];
+      });
+      if(item.kind==='AbstractDatasetUnionRelation'){
+        sections.push([`## ${heading}`,'',
+          '从 `'+item.facts.source+'` 使用 `exists('+heading+', 集合节点, 对端节点, 对端谓词)` 筛选。',
+          ...relations].join('\n'));
+        continue;
+      }
       sections.push([`## ${heading} · AbstractDatasetUnion`,'',
         ...(item.facts.rowType?['`'+heading+' : AbstractDatasetUnion('+item.facts.rowType+')`','']:[]),
-        item.facts.attributes?`使用 \`from(${heading})\` 查询全部成员，或在集合名后列出本次选择的成员。`:'使用成员数据集构造查询。',
-        ...(item.facts.datasetSymbols??item.facts.datasets).map((id:string)=>'- `'+id+'`'),
+        item.facts.all
+          ?'全量查询使用 `from_union!('+item.facts.rowType+', '+item.facts.all+')`。选成员时，第二个参数使用静态列表，例如 `['+(item.facts.datasetSymbols??item.facts.datasets).slice(0,2).join(', ')+']`。'
+          :item.facts.attributes?`使用 \`from(${heading})\` 查询成员。`:'使用成员数据集构造查询。',
+        ...item.facts.datasets.map((id:string,index:number)=>{
+          const symbol=item.facts.datasetSymbols?.[index]??id;
+          const constants=(item.facts.constants?.[id]??[]) as [string,string][];
+          return '- `'+symbol+'`'+(constants.length?' · '+constants.map(([name,value])=>'`'+name+' = '+value+'`').join('、'):'');
+        }),
         ...Object.entries(item.facts.attributeSymbols??item.facts.attributes??{}).map(([name,members])=>
-          '- `'+name+'` · '+((members as string[]).length===item.facts.datasets.length?'全部成员':(members as string[]).map(id=>'`'+id+'`').join('、')))].join('\n'));
+          '- `'+name+'` · '+((members as string[]).length===item.facts.datasets.length?'全部成员':(members as string[]).map(id=>'`'+id+'`').join('、'))),
+        ...(relations.length?['','### 关联筛选',...relations]:[])].join('\n'));
       continue;
     }
     if(item.kind==='Relation'&&c?.symbol&&c.from&&c.to){

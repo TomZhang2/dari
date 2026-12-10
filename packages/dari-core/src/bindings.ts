@@ -337,6 +337,26 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(start.k==='call'&&['group_by','group_by_identity'].includes(start.name))groupStart(start);
   if(start.k==='alias')relation=expression(start);
   else if(start.k==='ref'&&start.path.length===1)relation=useRelation(start.path[0],start);
+  else if(start.k==='call'&&start.name==='union_all!'){
+   const [target,list]=start.args;
+   if(block.k!=='query'||start.args.length!==2||target.k!=='ref'||target.path.length!==1||
+      list.k!=='array'||list.items.length<2)
+    fail(start,'Use union_all!(Type, [branch_a, branch_b, ...]) in query_remote!');
+   const branches=list.items.map((branch:Node)=>{
+    if(branch.k!=='ref'||branch.path.length!==1)fail(branch,'Bind the query branch with let before passing it to union_all!');
+    const input=useRelation(branch.path[0],branch);
+    if(input.language!=='query'||input.branches||input.projected||input.start.k!=='ref')
+     fail(branch,'union_all! requires a remote Dataset branch at its source identity grain',{
+      code:'union-alignment',end:branch.end,
+      suggestion:'在合并前为各数据集编写筛选，合并后再投影公共字段。'
+     });
+    const cast={...call('cast_as',[target],branch.at),end:branch.end,unionAlignment:true};
+    const plan=ast(apply(input,cast));
+    return {...plan,at:branch.at,end:branch.end};
+   });
+   relation={kind:'relation',language:'query',bindings:[],start,branches,steps:[],
+    scope:new Map(),row:ref('out',start.at),projected:true,key:{}};
+  }
   else if(start.k==='call'&&start.name==='from'&&block.k==='query'){
    const a=alias(start.at);relation={kind:'relation',language:'query',bindings:[{k:'let',name:a.path[0],value:start,at:start.at}],start:a,steps:[],scope:new Map(),row:a,projected:false,key:{}};
   }else if(start.k==='call'&&start.name==='from'){
@@ -359,7 +379,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  }
  for(const binding of block.bindings){
   const {start}=parts(binding.value);
-  const plan= binding.value.k==='pipeline'||start.k==='alias'||start.k==='call'&&['from','project','pair',...joins,...sets].includes(start.name)||start.k==='ref'&&locals.get(start.path[0])?.kind==='relation';
+  const plan= binding.value.k==='pipeline'||start.k==='alias'||start.k==='call'&&['from','project','pair','union_all!',...joins,...sets].includes(start.name)||start.k==='ref'&&locals.get(start.path[0])?.kind==='relation';
   if(!plan){if(start.k==='call'&&['group_by','group_by_identity'].includes(start.name))groupStart(start);const name=emit(rewrite(binding.value,new Map()),binding.name);definitions.at(-1)!.editorBinding=binding;locals.set(binding.name,{kind:'value',name});continue;}
   const relation=expression(binding.value);
   relation.scope.set(binding.name,relation.row);

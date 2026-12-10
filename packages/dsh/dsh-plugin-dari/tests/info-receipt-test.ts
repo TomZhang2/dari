@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {renderInfo} from '@local/dari-model';
+import {readPoints,renderInfo} from '@local/dari-model';
 const facts={nullable:false,offset:0,ops:['Eq'],filters:['Eq'],canonical_order:['A'],order:['A'],doc:'',predicate:null,requires:[],formula:{op:'Eq',value:null,parts:[]},expression:{text:'``` literal'},description:'x'.repeat(20000)};
 const value={data:{items:[{id:'datasets/a/dimensions/x',kind:'Dimension',node:'datasets/a',path:['dimensions','x'],dataset:'a',dimension:'x',facts}],errors:[{id:'missing',error:'Unknown point'}]}};
 const before=JSON.stringify(value),text=renderInfo({},value)[0].text!;
@@ -44,3 +44,17 @@ assert.match(childText,/- `child_only: String`/);
 const alone=renderInfo({}, {data:{items:[child]}})[0].text!;
 assert.match(alone,/- `id: String`/);
 assert.match(alone,/kind == demo::Kind::Child/);
+
+const union={
+ id:'demo::ALL',rowType:'demo::Base',names:['device'],datasets:['a','b'],
+ members:[{dataset:'a',fields:[['kind','']] as [string,string][],
+  constants:[['kind','demo::Kind::A']] as [string,string][]},{dataset:'b',fields:[]}],
+ relations:[{symbol:'demo::belongs_to_site',peer:'site',members:[{dataset:'a',relation:'demo::a_site'}]}]
+};
+const unionInfo=readPoints({datasets:{},types:{},relations:{},tools:{},items:[],abstractDatasetUnions:new Map([[union.id,union]])},
+ {ids:[union.id,'demo::belongs_to_site']});
+assert.equal(unionInfo.errors,undefined);
+const unionText=renderInfo({}, {data:unionInfo})[0].text!;
+assert.match(unionText,/kind = demo::Kind::A/);
+assert.match(unionText,/exists\(demo::belongs_to_site,/);
+assert.match(unionText,/尚未建模 `datasets\/b`/);
