@@ -10,7 +10,7 @@
 
 有序结果用 `top(N)` 回答排名问题，返回完整的入榜结果。清单需要同时说明完整规模时，使用末尾的 `truncate(N)`，总数按同一口径在截取前计算。远端模型须证明能提供精确总数。表格自动显示总数和实际展示条数。正文需要引用计数时可用 `page.total_count` 或 `page.fetched_count`，两者均为 `Int`。空结果的两个计数均为 0。逐行投影和重排保留清单总数。
 
-远端明细和分组投影都可以接 `top_per`。例如取每台设备的最新有效采样时，先筛选有效采样，再投影设备标识、时间、并列时使用的排序键和观测值。接着用 `out |> top_per({device: out.device_id}, desc(out.ts), asc(out.slot_id), 1) |> order_by(desc(out.temperature), asc(out.device_id)) |> top(50)`。分区排名作用于全部满足条件的采样，末尾的 `top(50)` 限定返回的设备数。
+远端明细、分组投影和已对齐的合并结果都可以接 `top_per`。例如取每台设备的最新有效采样时，先筛选有效采样，再投影设备标识、时间、并列时使用的排序键和观测值。接着用 `out |> top_per({device: out.device_id}, desc(out.ts), asc(out.slot_id), 1) |> order_by(desc(out.temperature), asc(out.device_id)) |> top(50)`。分区排名作用于全部满足条件的采样，末尾的 `top(50)` 限定返回的设备数。 如果在 `top_per` 后筛选，各条 `filter` 均作用于入选行，最后按结果排序并限行。
 
 远端 `truncate_per` 使用与 `top_per` 相同的参数。每行带有该组的 `partition_total_count` 和 `partition_fetched_count`。分区键须有有限类型域，末尾的全局排序和限行须覆盖各组返回行数的上界。
 

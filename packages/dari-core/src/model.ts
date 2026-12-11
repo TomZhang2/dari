@@ -44,7 +44,8 @@ export type QueryOperation =
     {kind:'include_empty'} |
     {kind:'cast_as';target:string} |
     {kind:'pivot';options:PivotOptions} |
-    {kind:'exists';relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number} |
+    {kind:'identity_join';keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'left_join'} |
+    {kind:'exists';relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number;negated?:true} |
     {kind:'connect';relation:RelationSymbol;from:number;to:number;required?:boolean;allowMissing?:boolean} |
     {kind:'group_by';value:QueryExprType} |
     {kind:'group_by_identity';node:number} |
@@ -168,7 +169,8 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         return mark({root:intent.nodes[intent.root]?.id??'',...(intent.branches?{branches:intent.branches.map(encode)}:{}),...(intent.regroup?{regroup:true}:{}),...(intent.pair?{pair:{left:intent.nodes[intent.pair.left].id,right:intent.nodes[intent.pair.right].id}}:{}),nodes:intent.nodes.map(n=>mark({id:n.id,dataset:n.dataset.symbol},n)),steps:intent.steps.map(step=>{
             let body:unknown;
             switch(step.kind){
-                case 'exists':body={relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
+                case 'identity_join':body={keys:step.keys,mode:step.mode};break;
+                case 'exists':body={relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate),...(step.negated?{negated:true}:{}),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
                 case 'connect':body={relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
                 case 'filter':body=expression(step.predicate);break;
                 case 'group_by':

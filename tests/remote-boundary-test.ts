@@ -88,14 +88,11 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
 }
 {
  const f=fixture([sample('a')]);try{
-  const split='data raw=query_remote! {from(demo::Device).as!(a) |> project({id:a.id}).as!(r) |> filter(r.id!="x") |> order_by(asc(r.id)) |> top(1)};'+answer('Table(data=raw)');
-  assert.throws(()=>check(split,f.model),(error:Error)=>{
-   assert.match(error.message,/Remote execution requires a proven result bound/);
-   assert.match(error.message,/此 filter 开始本地处理/);
-   assert.match(error.message,/此处之后的 take 无法限制远端取数/);
-   assert.match(error.message,/filter\(\(?r\.id/);
-   assert.match(error.message,new RegExp('L1:'+ (split.indexOf('filter(')+1) + ' '));
-   assert.doesNotMatch(error.message,/@block\//);
+  const unsupported=remote(3,'id:a.id').replace('top(3)','top(3) |> filter(r.id != "x")')+answer('Table(data=raw)');
+  assert.throws(()=>check(unsupported,f.model,{enableLocalQuery:false}),(error:Error)=>{
+   assert.match(error.message,/Unsupported remote query operator filter/);
+   assert.match(error.message,new RegExp('L1:'+ (unsupported.indexOf('filter(')+1) + ' '));
+   assert.doesNotMatch(error.message,/query_local! is disabled|bound|@block\//);
    return true;
   });
   const source=remote(3,'id:a.id')+`data rows=query_local! {let a=from(raw);let b=from(raw);a |> join(b,a.id==b.id) |> project({id:a.id}).as!(r) |> order_by(asc(r.id)) |> top(3)};`+answer('Table(data=rows)');assert.deepEqual(f.run(source).values.rows,[{id:'a'}]);assert.equal(f.trace.calls,1);assert.equal(f.trace.imports,1);f.clean();

@@ -16,10 +16,11 @@ function fail(n:Node,message:string,details:import('./syntax.ts').FaultDetails={
 const display=(n:Node)=>String((n.displayPath??n.path)[0]);
 const parts=(n:Node)=>n.k==='pipeline'?n:{start:n,steps:[],at:n.at};
 const sets=new Set(['union','union_all','intersect','except']);
+export const existenceOperators=new Set(['exists','not_exists']);
 const joins=new Set(['join','left_join','semi_join','anti_join']);
 
 function findExists(node:Node):Node|undefined{
- if(node.k==='call')return node.name==='exists'?node:findIn(node.args);
+ if(node.k==='call')return existenceOperators.has(node.name)?node:findIn(node.args);
  if(node.k==='binary')return findExists(node.left)??findExists(node.right);
  if(node.k==='unary'||node.k==='alias')return findExists(node.value);
  if(node.k==='object')return findIn(node.fields.map((field:Node)=>field.value));
@@ -133,7 +134,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   });
   throw new Fault('group_by requires a pipeline input',n.at,{
    code:'group-by-input',reason:'group_by 是关系计划算子；输入关系放在 |> 左侧，括号内只放分组键对象',
-   suggestion:'按键分组写为 '+name+' |> group_by({key: '+name+'.field})，随后 |> project({...})；全表计数直接写 '+name+' |> project({n: count()})，无需 group_by({})'
+   suggestion:'按键分组写为 '+name+' |> group_by({key: '+name+'.field})，随后 |> project({...})；全表计数使用 '+name+' |> group_by({}) |> project({n: count()})'
   });
  }
  function fromTable(name:string,at:number):Relation{
@@ -142,7 +143,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  }
  function useRelation(name:string,n:Node):Relation{
   const local=locals.get(name);
-  if(!local||local.kind!=='relation')fail(n,'Unknown relation binding '+display(n),{code:'relation-input',reason:'join/set 的输入必须是当前计划中已引入的关系，顶层 data 不是局部关系绑定',suggestion:'先写 let a = from(data_a); let b = from(data_b); 再写 a |> semi_join(b, a.id == b.id) 或 a |> intersect(b)；已有局部关系则核对名称和声明顺序'});
+  if(!local||local.kind!=='relation')fail(n,'Unknown relation binding '+display(n),{code:'relation-input',reason:'此算子需要当前查询块中的关系绑定',suggestion:block.k==='query'?'在当前查询块中用 let 绑定模型 Dataset 或已有查询管道，再传入该绑定。':'先写 let a = from(data_a); let b = from(data_b); 再写 a |> semi_join(b, a.id == b.id) 或 a |> intersect(b)'});
   // Bindings are immutable: composing a plan never alters its sibling branches.
   return {...local,scope:new Map(local.scope),steps:[...local.steps],bindings:[...local.bindings]};
  }
@@ -160,7 +161,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  }
  function combine(left:Relation,n:Node):Relation{
   const pair=n.name==='pair',joined=joins.has(n.name),right=n.args[0];
-  if(n.args.length!==(joined?2:1)||right?.k!=='ref'||right.path.length!==1)fail(n,n.name+' requires a pipeline input and a bound right relation'+(joined?', followed by a condition':''),{code:'relation-input',suggestion:'先 let a = from(data_a); let b = from(data_b); 再 a |> '+n.name+'(b'+(joined?', a.id == b.id':'')+')'});
+  if(n.args.length!==(joined?2:1)||right?.k!=='ref'||right.path.length!==1)fail(n,n.name+' requires a pipeline input and a bound right relation'+(joined?', followed by a condition':''),{code:'relation-input',suggestion:'将左侧关系放在管道上，并使用当前查询块中的绑定 a |> '+n.name+'(b'+(joined?', a.id == b.id':'')+')'});
   const inputs=[left,useRelation(right.path[0],right)];
   if(inputs[0].key===inputs[1].key)fail(n,'Use distinct bound relation inputs; introduce a separate from(...) binding for a self join');
   if(pair){
@@ -174,7 +175,27 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    return {kind:'relation',language:'query',bindings:[],start:n,branches,steps:[],
     scope:new Map(),row:ref('out',n.at),projected:true,key:{}};
   }
-  if(block.k==='query'&&inputs.some(r=>r.language==='query'&&!r.projected))fail(n,'Model nodes join through an explicit published Relation using connect; query results join in query_local!');
+  if(block.k==='query'&&['semi_join','anti_join','left_join'].includes(n.name)&&inputs.every(r=>r.projected)){
+   const keys:Array<{left:string;right:string}>=[];
+   function collect(condition:Node):void{
+    if(condition.k==='binary'&&condition.op==='&&'){
+     collect(condition.left);collect(condition.right);return;
+    }
+    if(condition.k!=='binary'||condition.op!=='==')
+     fail(condition,'Remote identity joins require equality between projected key columns');
+    const a=condition.left,b=condition.right;
+    if(a.k!=='ref'||b.k!=='ref'||a.path.length!==2||b.path.length!==2)
+     fail(condition,'Remote identity joins require equality between projected key columns');
+    const forward=left.scope.has(a.path[0])&&inputs[1].scope.has(b.path[0]);
+    const reverse=left.scope.has(b.path[0])&&inputs[1].scope.has(a.path[0]);
+    if(forward===reverse)fail(condition,'Each join key comparison must identify one column from each input');
+    keys.push(forward?{left:a.path[1],right:b.path[1]}:{left:b.path[1],right:a.path[1]});
+   }
+   collect(n.args[1]);
+   const step={...n,name:'identity_join',keys,mode:n.name};
+   return {...left,bindings:[],branches:inputs.map(ast),regroup:true,steps:[step],scope:n.name==='left_join'?new Map():left.scope,orderingScope:undefined,key:{}};
+  }
+  if(block.k==='query')remoteUnsupported(n);
   const scope=new Map<string,Node>(),bindings:Node[]=[],members:Node[]=[];
   inputs.forEach((r,i)=>{
    const a=alias(n.at),source=materialize(r,i?'right input':'left input');
@@ -188,6 +209,11 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const start:Node={k:'combine',name:n.name,inputs:members,condition:joined?rewrite(n.args[1],scope):undefined,at:n.at};
   const resultScope=joined?scope:new Map([...left.scope.keys()].map(name=>[name,ref('out',n.at)]));
   return {kind:'relation',language:'select',bindings,start,steps:[],scope:resultScope,row:ref('out',n.at),projected:!joined,key:{}};
+ }
+ function remoteUnsupported(operation:Node):never{
+  return fail(operation,'Unsupported remote query operator '+operation.name,{
+   code:'remote-unsupported-operator',end:operation.end
+  });
  }
  function apply(input:Relation,operation:Node):Relation{
   if(input.steps.at(-1)?.name==='into_opt')fail(operation,'into_opt must end the query');
@@ -213,7 +239,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     });
    }
   }
-  if(input.language==='query'&&operation.name==='exists'&&operation.args[3]){
+  if(input.language==='query'&&existenceOperators.has(operation.name)&&operation.args[3]){
    const nested=findExists(operation.args[3]);
    if(nested)fail(nested,'Nested exists is not supported',{
     code:'nested-exists',end:nested.end,
@@ -231,28 +257,19 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(operation.name==='distinct'&&r.language==='query'&&r.projected&&
      !r.steps.some(step=>['top','truncate','take_opt'].includes(step.name))){
    if(operation.args.length)fail(operation,'distinct accepts no arguments');
-   if(r.branches&&!r.regroup&&!r.steps.length)return {...r,steps:[operation],key:{}};
+   if(r.branches)return {...r,steps:[...r.steps,operation],key:{}};
    return {...r,bindings:[],branches:[ast(r)],regroup:true,steps:[operation],key:{}};
   }
-  if(operation.name==='filter'&&r.language==='query'&&r.steps.at(-1)?.name==='top_per'){
-   const partition=r.steps.at(-1)!;
-   if(!r.branches&&!r.steps.some(step=>step.name==='group_by')){
-    const source={...r,steps:r.steps.slice(0,-1)};
-    r={...r,bindings:[],branches:[ast(source)],regroup:true,steps:[partition]};
-   }
-   return {...r,steps:[...r.steps,rewrite(operation,r.scope)],key:{}};
-  }
-  if(operation.name==='filter'&&r.language==='query'&&r.steps.at(-1)?.name==='truncate_per'){
+  if(operation.name==='filter'&&r.language==='query'&&r.steps.some(step=>step.name==='truncate_per')){
    fail(operation,'Use top_per when filtering the selected rows',{
     code:'remote-ranked-filter',end:operation.end,
     reason:'truncate_per 报告每组截取前的总数和实际展示数，筛掉入选行后会改变实际展示数。'
    });
   }
-  const groupedOutput=r.steps.at(-1)?.name==='project'&&r.steps.at(-2)?.name==='group_by';
   const endpoints=new Map<string,Node>();
-  if(['connect','exists'].includes(operation.name)&&r.language==='query'&&!r.projected){
+  if((operation.name==='connect'||existenceOperators.has(operation.name))&&r.language==='query'&&!r.projected){
    const args=operation.args;
-   if((operation.name==='exists'?![4,5].includes(args.length):args.length!==3)||args.slice(1,3).some((v:Node)=>v.k!=='ref'||v.path.length!==1))fail(operation,operation.name+' requires a Relation symbol and two bound nodes'+(operation.name==='exists'?' followed by a peer predicate':''));
+   if((operation.name==='exists'?![4,5].includes(args.length):operation.name==='not_exists'?args.length!==4:args.length!==3)||args.slice(1,3).some((v:Node)=>v.k!=='ref'||v.path.length!==1))fail(operation,operation.name+' requires a Relation symbol and two bound nodes'+(existenceOperators.has(operation.name)?' followed by a peer predicate':''));
    for(const endpoint of args.slice(1,3)){
     const name=endpoint.path[0];
     if(!r.scope.has(name)){
@@ -264,26 +281,18 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     endpoints.set(name,endpoint);
    }
   }
-  const postGroupFilter=groupedOutput&&operation.name==='filter';
-  const abstractFilter=operation.name==='filter'&&r.bindings.some(binding=>
-   isAbstractUnion(binding.value.args?.[0]?.path?.[0]??'')
-  );
-  if(r.language==='query'&&r.projected&&r.steps.length&&
-     (operation.name==='group_by'||postGroupFilter||abstractFilter||
-      !r.branches&&operation.name==='filter'&&operation.args[0]?.k==='binary'&&operation.args[0].right?.name==='avg')&&
-     (r.steps.at(-1)?.name==='project'||r.regroup&&r.steps.at(-1)?.name==='filter')){
-   r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
-  }
-  // Preserve model ownership of ordering/selection whenever it can consume the
-  // complete query; post-projection transforms become ordinary SQL plan nodes.
-  if(operation.name!=='into_opt'&&r.language==='query'&&r.projected&&(!['order_by','top_per','truncate_per','cast_as','truncate','top','take_opt','pivot','count_distinct'].includes(operation.name)&&!(r.branches&&(['group_by','project'].includes(operation.name)||r.regroup&&operation.name==='filter'))&&!(operation.name==='project'&&r.steps.at(-1)?.name==='cast_as')||r.steps.some((s:Node)=>['truncate','top','take_opt'].includes(s.name)))){
-   // Keep remote ordering/take inside its acquisition boundary. A local
-   // successor consumes bounded rows, never a fragment of remote SQL.
-   const scope=r.scope,name=materialize(r,'query projection');
-   const definition=definitions.find(d=>d.name===name);
-   if(definition)definition.remoteSplit??=operation;
-   r=fromTable(name,operation.at);
-   for(const key of scope.keys())r.scope.set(key,r.row);
+  if(r.language==='query'&&r.projected){
+   const last=r.steps.at(-1)?.name;
+   const clause=operation.name;
+   const followsSelection=r.steps.some(step=>['truncate','top','take_opt'].includes(step.name));
+   const projectedLeaf=!r.branches&&last==='project'&&['group_by','filter','top_per','truncate_per'].includes(clause);
+   if(projectedLeaf)r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
+   const projectedOperators=['order_by','top_per','truncate_per','cast_as','truncate','top','take_opt','pivot','count_distinct'];
+   const consumesBranches=r.branches&&['group_by','project','filter'].includes(clause);
+   const selectsCastFields=clause==='project'&&last==='cast_as';
+   if(clause!=='into_opt'&&(followsSelection||(!projectedOperators.includes(clause)&&!consumesBranches&&!selectsCastFields))){
+    remoteUnsupported(operation);
+   }
   }
   const operationScope=operation.name==='order_by'?new Map([...r.orderingScope??[],...r.scope]):r.scope;
   const step=rewrite(operation,operationScope,(reference,local)=>{
@@ -305,7 +314,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     suggestion:'绑定 project 的结果，再用该绑定引用投影列。'
    });
   });
-  if(operation.name==='exists'&&r.language==='query'){
+  if(existenceOperators.has(operation.name)&&r.language==='query'){
    const removed=new Set(input.existsPeers);
    for(const name of endpoints.keys()){
     if(input.scope.has(name))continue;

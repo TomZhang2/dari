@@ -40,6 +40,7 @@ export const operatorGroups: ReadonlyArray<{
     entries: [
       ["connect","`rows |> connect(Relation).as!(peer)` 沿关系引入对端。可选关系须明确空值策略。"],
       ["exists","`rows |> exists(Relation, from_node, to_node, peer_predicate)` 按关联行是否存在筛选，保留当前行粒度。"],
+      ["not_exists","`rows |> not_exists(Relation, from_node, to_node, peer_predicate)` 保留没有匹配对端行的输入行。"],
       ["pair","`left |> pair(right)` 组合两个独立远端总体，按身份对齐后比较。","REMOTE_TIME"],
       ["from_union!","`from_union!(类型, [Dataset, ...])` 按模型契约查询选定成员，可用模型发布的 `类型::ALL` 作为全量成员清单。","REMOTE_UNION"],
       ["union_all!","`union_all!(类型, [a, b, ...])` 把各自筛选后的远端分支对齐到公共行类型，再保留重复行合并。","REMOTE_UNION"],

@@ -232,7 +232,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   }
   return plainValue(n);
  }
- function plainValue(n:Node):any {if(n.k==='array')return n.items.map(value);if(n.k==="unary"){const v=value(n.value);return v===null?null:-v;}if(n.k==="binary"){
+ function plainValue(n:Node):any {if(n.k==='array')return n.items.map(value);if(n.k==="unary"){const v=operand(n.value);return v===null?null:n.op==='!'?!v:-v;}if(n.k==="binary"){
   const a=operand(n.left),b=operand(n.right);
   if(n.op==='&&'||n.op==='||'){
    const decisive=n.op==='||';
@@ -265,7 +265,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
     const column=input.refs[path];if(column!==undefined&&typeof qualifier==='string')return quote(qualifier)+'.'+quote(column);
     args.push(encodeValue(expressionType(n),value(n)));return '?';
    }
-   if(n.k==='unary')return '(-'+expr(n.value,input,qualifier)+')';
+   if(n.k==='unary')return '('+(n.op==='!'?'NOT ':'-')+expr(n.value,input,qualifier)+')';
    if(n.k==='binary'){const op=({'==':'=','!=':'<>','&&':'AND','||':'OR'} as Record<string,string>)[n.op]??n.op;const operand=(v:Node)=>{const sql=expr(v,input,qualifier),t=presentType(v);return t&&timeType(t)?'dari_to_epoch_millis('+sql+')':sql;};const a=operand(n.left),b=operand(n.right);return n.op==='%'?'('+a+' % NULLIF('+b+', 0))':n.op==='/'?'(1.0 * '+a+' / NULLIF('+b+', 0))':'('+a+' '+op+' '+b+')';}
    if(n.k==='call'){
     if(n.calendarBucketUnit){const bucketInput=expr(n.args[0],input,qualifier);args.push(n.calendarBucketUnit);const zone=expr(n.args[2],input,qualifier);return 'dari_calendar_bucket('+bucketInput+', ?,'+zone+')';}
@@ -285,7 +285,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
     if(Object.hasOwn(timeFunctions,n.name))return 'dari_'+n.name+'('+n.args.map((a:Node)=>expr(a,input,qualifier)).join(', ')+')';
     if(p.types.get(n.name)?.kind==='scalar'&&timeType(p.types.get(n.name)!)){if(n.args[0].k==='literal'){args.push(value(n));return '?';}return 'dari_parse_'+p.types.get(n.name)!.name+'('+expr(n.args[0],input,qualifier)+')';}
     if(p.host?.functions[n.name]?.sql)return 'dari_host_'+n.name+'('+n.args.map((a:Node)=>expr(a,input,qualifier)).join(', ')+')';
-    if(n.name==='not_none')return expr(n.args[0],input,qualifier);
+    if(n.name==='deny_none')return expr(n.args[0],input,qualifier);
 
     if(n.name==='map_opt'){args.push(encodeValue(expressionType(n),value(n)));return '?';}
     if(n.name==='case_when')return '(CASE WHEN '+expr(n.args[0],input,qualifier)+' THEN '+expr(n.args[1],input,qualifier)+' ELSE '+expr(n.args[2],input,qualifier)+' END)';
@@ -342,7 +342,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   let text='SELECT '+columns.join(', ')+' FROM ('+planSql(input,args)+') AS '+quote(alias);
   if(plan.kind==='filter')text+=' WHERE '+expr(plan.predicate!,input);
   if(group?.keys?.length)text+=' GROUP BY '+group.keys.map(k=>expr(k,input)).join(', ');
-  const required=(fields??[]).filter(f=>f.value.k==='call'&&f.value.name==='not_none');
+  const required=(fields??[]).filter(f=>f.value.k==='call'&&f.value.name==='deny_none');
   if(required.length)text='SELECT * FROM ('+text+') AS '+quote('nonnull_'+plan.id)+' WHERE '+required.map(f=>quote(f.name)+' IS NOT NULL').join(' AND ');
   text+=order();
   if(plan.kind==='take')text+=' LIMIT '+plan.count;
@@ -365,7 +365,7 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
    if(total!==undefined)return {fetched_count,total_count:total};
    let input=p.bindings.get(source)?.plan;
    while(input?.kind==='order'||input?.kind==='project'&&!input.aggregate&&input.input?.kind!=='group'&&
-         !input.fields?.some(field=>field.value.k==='call'&&field.value.name==='not_none'))input=input.input;
+         !input.fields?.some(field=>field.value.k==='call'&&field.value.name==='deny_none'))input=input.input;
    if(input?.kind!=='source'||input.join||input.sources?.length!==1)break;
    source=input.sources[0].binding;
    if(p.bindings.get(source)?.plan?.withTotal)binding(source);

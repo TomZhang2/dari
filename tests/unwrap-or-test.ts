@@ -37,20 +37,22 @@ data request: Schema({a: Option(Bool), b: Bool}) = input();
 data both = request.a && request.b;
 data either = request.b || request.a;
 data certain = True && False;
+data negated = !request.a;
 data source_rows = table([{a: request.a, b: request.b}]);
 data combined = query_local! {
     let rows = from(source_rows);
-    rows |> project({both: rows.a && rows.b, either: rows.b || rows.a})
+    rows |> project({both: rows.a && rows.b, either: rows.b || rows.a, negated: !rows.a})
 };
 data kept = query_local! {
     let rows = from(combined);
     rows |> filter(rows.both |> unwrap_or(True))
 };
-answer tree! { Answer [UseValue(ref = both), UseValue(ref = either), Table(data = combined), Table(data = kept)] };
+answer tree! { Answer [UseValue(ref = both), UseValue(ref = either), UseValue(ref = negated), Table(data = combined), Table(data = kept)] };
 `;
 const logic = check(logicSource);
 assert.equal(show(logic.bindings.get('both')!.type),'Option(Bool)');
 assert.equal(show(logic.bindings.get('certain')!.type),'Bool');
+assert.equal(show(logic.bindings.get('negated')!.type),'Option(Bool)');
 const logicDb = new DatabaseSync(':memory:');
 try {
  for (const a of [null, true, false]) {
@@ -60,8 +62,10 @@ try {
    const either = b ? true : a;
    assert.equal(result.values.both,both);
    assert.equal(result.values.either,either);
-   assert.deepEqual(result.values.combined,[{both,either}]);
-   assert.deepEqual(result.values.kept,both===false?[]:[{both,either}]);
+   const negated = a === null ? null : !a;
+   assert.equal(result.values.negated,negated);
+   assert.deepEqual(result.values.combined,[{both,either,negated}]);
+   assert.deepEqual(result.values.kept,both===false?[]:[{both,either,negated}]);
   }
  }
 } finally {logicDb.close();}

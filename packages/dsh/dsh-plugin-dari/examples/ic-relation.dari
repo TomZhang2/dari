@@ -1,7 +1,7 @@
 data rows = query_remote! {
-    let frame = from(ic::frame);
-    let device = from(ic::device);
-    let projected = frame |> connect(ic::relations::frame_belongs_to_device,frame,device)
+    let frame = from(ic::NETWORK_FRAME);
+    let device = from(ic::NETWORK_DEVICE);
+    let projected = frame |> connect(deny_none(ic::FRAME_BELONGS_TO_NETWORK_DEVICE),frame,device)
           |> project({frame:frame.frame_name,device:device.device_name});
     projected
           |> order_by(asc(projected.frame)) |> truncate(20)

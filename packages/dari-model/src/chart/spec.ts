@@ -291,7 +291,7 @@ export const parseChartSpec = (raw: unknown): { spec: ChartSpec } | { error: str
     layout: {},
   };
   if ((kind === 'bar' || kind === 'column') && record.series !== undefined) {
-    return {error: `${kind} does not accept spec.series; use ${kind === 'bar' ? 'GroupedBarChart (grouped_bar)' : 'GroupedColumnChart (grouped_column)'} for grouped data`};
+    return {error: `${kind} does not accept spec.series; use GroupedBarChart for grouped data`};
   }
   if ((kind === 'grouped_bar' || kind === 'grouped_column') && spec.series === null) {
     return {error: `${kind} requires spec.series (the grouping column); use ${kind === 'grouped_bar' ? 'BarChart' : 'ColumnChart'} for a single series`};

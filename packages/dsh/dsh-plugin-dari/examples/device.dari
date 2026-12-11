@@ -3,12 +3,12 @@ type Params = Schema({floor: Float});
 data request: Params = input();
 
 data readings = query_remote! {
-    let a = from(ic::DeviceKpi);
+    let a = from(demo::DeviceKpi);
     let projected = a |> filter(a.cpu_usage > request.floor)
       |> project({device: a.device_id, cpu: a.cpu_usage});
     projected
       |> order_by(desc(a.cpu_usage))
-      |> truncate(5)
+      |> top(5)
 };
 
 data highest = query_local! {

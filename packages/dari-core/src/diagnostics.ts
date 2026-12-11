@@ -20,12 +20,12 @@ export function repairSuggestion(message:string):string|undefined {
  if(/Unknown binding out/.test(message))return '首次 project 使用输入别名；结果显式绑定，例如 let output = project({value:a.value}); output |> order_by(asc(output.value))';
  if(/Predicate requires Bool; got Option\(Bool\)/.test(message))return '条件可能为空；若空值按不满足处理，使用 (condition) |> unwrap_or(False)';
  if(/case_when requires/.test(message))return 'case_when(condition, thenValue, elseValue) 恰好接受三个参数；多个分支嵌套在 elseValue 中，标签查表也可用 lookup';
- if(/Unknown built-in from|Expected ;, got \|>/.test(message))return '数据流水线写在 query_local! { let r = from(rows); r |> project({...}) } 中';
+ if(/Unknown built-in from|Expected ;, got \|>/.test(message))return '核对数据流水线是否在查询块内。若流水线操作模型数据集，把这一段放在 query_remote! 内';
  if(/Set inputs must/.test(message))return '按列出的输入、字段和类型差异修正；统一字段业务类型及可空性，保留需要的指标，不靠删除输入来绕过错误';
  if(/Unknown (?:binding|declaration|type)/.test(message))return '核对名称与大小写，并将定义放在使用它的声明之前';
  if(/Unknown (?:figure )?attribute/.test(message))return '核对组件支持的属性；图表配置写在 spec = {...} 中';
- if(/requires.*order_by|requires an ordering|on multiple rows requires/.test(message))return '先依据业务口径选择排序字段，用当前计划的具名绑定声明 order_by，再 truncate(n)；不要依赖数据库默认行序';
- if(/proven bound|terminal take/.test(message))return '在交付前通过 order_by(...) |> top(n) 证明上界，n 为 1..500；中间计划可继续在 query_local! 中处理，不要提前截断参与计算的数据';
+ if(/requires.*order_by|requires an ordering|on multiple rows requires/.test(message))return '按业务口径用当前计划的字段声明排序，并为并列追加稳定键';
+ if(/proven bound|terminal take/.test(message))return '若需要限制交付行数，先按业务口径排序，再使用 top(n) 或 truncate(n)';
  if(/stack requires Stack::/.test(message))return 'stack 使用 Stack::None、Stack::Total 或 Stack::Percent，按需要选择并列、原值堆叠或构成比堆叠';
  if(/Stacking requires an additive|does not allow Sum/.test(message))return '堆叠使用允许 Sum 的同类指标；同一指标只需并列时选择 GroupedBarChart，不同指标并列时选择 MultiBarChart，保留业务类型';
  if(/precision requires/.test(message))return 'precision 使用 0..12 的静态整数；它只改变展示，不改变原始数据精度';

@@ -1,3 +1,4 @@
+import {existenceOperators} from './bindings.ts';
 import {findDataset,type ModelCheckPort} from './model.ts';
 import type {Type} from './compiler.ts';
 import {Fault,type Node} from './syntax.ts';
@@ -68,7 +69,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  const filters:Node[]=query.steps.slice(0,projectionIndex);
  const tail:Node[]=query.steps.slice(projectionIndex+1);
  for(const step of filters){
-  if(step.name!=='filter'&&step.name!=='exists')fail(step,'Use filter or a published exists relation before projecting '+union.id);
+  if(step.name!=='filter'&&!existenceOperators.has(step.name))fail(step,'Use filter or a published exists relation before projecting '+union.id);
  }
  const composed=tail[0]?.name==='group_by'||tail[0]?.name==='filter';
  for(const step of tail){
@@ -118,7 +119,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   return {member,dataset,mapping,predicates,empty};
  });
  const survivors=candidates.filter(candidate=>!candidate.empty);
- const relations=filters.filter(step=>step.name==='exists').map(step=>{
+ const relations=filters.filter(step=>existenceOperators.has(step.name)).map(step=>{
   const [symbol,root,peer]=step.args;
   const relation=union.relations?.find(relation=>relation.symbol===symbol?.path?.[0]);
   if(!relation||root?.path?.[0]!==binding.name) return fail(step,'Use a published '+union.id+' relation with the union as the first endpoint');
@@ -134,7 +135,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   });
   return {step,relation,peerBinding,mappings};
  });
- const matched=survivors.filter(({member})=>relations.every(({mappings})=>!mappings.get(member.dataset)?.absent));
+ const matched=survivors.filter(({member})=>relations.every(({step,mappings})=>step.name==='not_exists'||!mappings.get(member.dataset)?.absent));
  const branches=(matched.length?matched:[candidates[0]]).map(({member,dataset,mapping,predicates,empty})=>{
   function lowerPredicate(node:Node):Node{
    if(node.k==='ref'&&node.path[0]===binding.name){
@@ -157,6 +158,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   }):[{k:'call',name:'filter',at:(empty??source).at,args:[{k:'literal',literal:'Bool',value:false,at:(empty??source).at}]}];
   if(matched.length)for(const {step,relation,peerBinding,mappings} of relations){
    const entry=mappings.get(member.dataset)!;
+   if(entry.absent)continue;
    const concrete=entry.relation&&model.relations?.[entry.relation];
    const [from,to]=entry.reversed?[relation.peer,dataset.id]:[dataset.id,relation.peer];
    if(!concrete||concrete.from!==from||concrete.to!==to)
